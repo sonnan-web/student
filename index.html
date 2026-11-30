@@ -151,21 +151,28 @@ function showPrograms() {
 }
 
 // ===== شرط اختبار القرآن: شاشة التوقف =====
+function pctText(n) { return ar(Number.isInteger(n) ? n : Number(n.toFixed(1))) + '٪'; }
+function waLink(g) { return `https://wa.me/${g.whatsapp}?text=${encodeURIComponent(g.wa_text)}`; }
 function showGate(item) {
   const g = item.gate, failed = g.code === 'fail';
-  const title = failed ? 'لم تجتز اختبار القرآن' : g.code === 'pending' ? 'نتيجة اختبارك لم تصل بعد' : 'تواصل مع إدارة البرنامج';
+  const title = failed ? 'لم تجتز اختبار القرآن' : g.code === 'pending' ? 'لم تُجرِ اختبار القرآن بعد' : g.code === 'incomplete' ? 'اختبار القرآن لم يكتمل' : 'نتيجتك تحتاج تأكيدًا';
+  const hasPct = g.percent !== null && g.percent !== undefined;
   render(`
     <div class="card center">
       <div class="done-icon" style="background:var(--gold-soft);color:var(--gold)">${failed ? I.warn : I.clock}</div>
       <span class="chip gold">${esc(item.program_name)}</span>
       <h1 style="margin-top:12px">${title}</h1>
       <p class="lead" style="margin-bottom:0">${esc(g.message)}</p>
+      ${hasPct ? `<div class="facts"><div class="fact">${I.help}<div><div class="k">نتيجتك في اختبار القرآن</div><div class="v">${pctText(g.percent)}</div></div></div>
+        <div class="fact">${I.check}<div><div class="k">النسبة المطلوبة للاجتياز</div><div class="v">${pctText(g.required)} فأكثر</div></div></div></div>` : ''}
     </div>`,
-    `${multi() ? `<button class="btn ghost back" id="home">${I.prev}</button>` : ''}${failed ? '' : `<button class="btn" id="again">تحديث النتيجة</button>`}`);
+    `${multi() ? `<button class="btn ghost back" id="home">${I.prev}</button>` : ''}
+     ${g.whatsapp ? `<a class="btn wa" href="${esc(waLink(g))}" target="_blank" rel="noopener">${I.chat} ${failed ? 'الاستفسار عبر واتساب' : 'تواصل عبر واتساب'}</a>` : ''}
+     ${failed ? '' : `<button class="btn ghost back" id="again" style="flex:0 0 auto">تحديث</button>`}`);
   if (multi()) document.getElementById('home').onclick = showPrograms;
   const again = document.getElementById('again');
   if (again) again.onclick = async () => {
-    again.disabled = true; again.textContent = 'جارٍ التحقق…';
+    again.disabled = true; again.textContent = '…';
     const { data } = await api('lookup', { email: state.email });
     if (data && data.length) { state.programs = data; const n = data.find(p => p.program_id === item.program_id); n && n.gate ? showGate(n) : openProgram(item.program_id); }
     else showGate(item);
@@ -197,6 +204,7 @@ function showIntro() {
       <div class="facts" style="margin:0">
         <div class="fact">${I.cards}<div><div class="k">البطاقات</div><div class="v">${ar(n)} بطاقات قصيرة</div></div></div>
         <div class="fact">${I.help}<div><div class="k">الأسئلة</div><div class="v">سؤال بسيط بعد البطاقة للتأكد من الفهم</div></div></div>
+        ${d.exam_percent != null ? `<div class="fact">${I.check}<div><div class="k">نتيجتك في اختبار القرآن</div><div class="v">${pctText(d.exam_percent)} · اجتزت الاختبار</div></div></div>` : ''}
         ${d.slots.length ? `<div class="fact">${I.clock}<div><div class="k">الخطوة الأخيرة</div><div class="v">اختيار فترة التسميع</div></div></div>` : ''}
         <div class="fact">${I.clock}<div><div class="k">المدة التقريبية</div><div class="v">${ar(mins)} دقائق</div></div></div>
       </div>

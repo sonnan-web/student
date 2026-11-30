@@ -185,10 +185,15 @@ function enrollment(email) {
 
 // ===== اختبار القرآن (شرط القبول) =====
 const EXAM_MSG = {
-  fail: 'لم تجتز اختبار حفظ القرآن الكريم المطلوب للالتحاق بهذا البرنامج. نشكر لك سعيك، وللاستفسار تواصل مع إدارة البرنامج.',
-  pending: 'لم تُسجَّل نتيجة اختبارك بعد. سيتواصل معك المختبر، وبعد اجتيازه ادخل هنا مرة أخرى لإكمال الخطوات.',
-  incomplete: 'لم يكتمل اختبارك بعد. تواصل مع إدارة البرنامج لترتيب موعد جديد.',
-  review: 'تعذّر ربط نتيجة اختبارك باسمك تلقائيًا. تواصل مع إدارة البرنامج لتأكيدها.'
+  fail: 'لم تجتز اختبار حفظ القرآن الكريم المطلوب للالتحاق بهذا البرنامج. نشكر لك سعيك، ويمكنك التواصل مع الإدارة للاستفسار.',
+  pending: 'لم يُجرَ لك اختبار حفظ القرآن الكريم بعد، واجتيازه شرط للدخول في البرنامج. تواصل مع الإدارة الآن لتحديد موعد الاختبار في أسرع وقت.',
+  incomplete: 'لم يكتمل اختبارك، واجتياز الاختبار شرط للدخول في البرنامج. تواصل مع الإدارة لتحديد موعد جديد في أسرع وقت.',
+  review: 'تعذّر ربط نتيجة اختبارك باسمك تلقائيًا. تواصل مع الإدارة لتأكيدها.'
+};
+const WA_DEFAULT = {
+  pending: 'السلام عليكم ورحمة الله وبركاته، أهلًا بكم.\nأنا الطالب {الاسم}، مشترك في برنامج {البرنامج}، وأرغب بتحديد موعد لاختبار حفظ القرآن الكريم، فآمل إفادتي بالموعد المناسب في أسرع وقت.\nجزاكم الله خيرًا.',
+  review: 'السلام عليكم ورحمة الله وبركاته.\nأنا الطالب {الاسم}، مشترك في برنامج {البرنامج}، وقد أجريت اختبار القرآن الكريم ولم تظهر لي نتيجتي، فآمل التأكد منها.\nجزاكم الله خيرًا.',
+  fail: 'السلام عليكم ورحمة الله وبركاته.\nأنا الطالب {الاسم}، مشترك في برنامج {البرنامج}، وأرغب بالاستفسار عن نتيجة اختبار القرآن الكريم.\nجزاكم الله خيرًا.'
 };
 /** مفتاح مقارنة الأسماء: يوحّد الهمزات والتاء المربوطة والياء ويحذف المسافات (فيتطابق «عبد الله» و«عبدالله»). */
 function nkey(s) {
@@ -252,12 +257,22 @@ function examContext() {
     fail: setting('رسالة الراسب') || EXAM_MSG.fail, pending: setting('رسالة لم يُختبر') || EXAM_MSG.pending,
     incomplete: setting('رسالة اختبار غير مكتمل') || EXAM_MSG.incomplete, review: setting('رسالة تعذر المطابقة') || EXAM_MSG.review } };
 }
+/** رابط التواصل مع الإدارة (واتساب) ونص الرسالة الجاهزة. */
+function contactFor(code, name, prog) {
+  const phone = (setting('رقم واتساب الاختبارات') || '966559984174').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\D/g, '');
+  const tpl = (code === 'pending' || code === 'incomplete') ? (setting('نص رسالة واتساب (موعد الاختبار)') || WA_DEFAULT.pending) : (WA_DEFAULT[code] || WA_DEFAULT.fail);
+  return { whatsapp: phone, wa_text: tpl.replace(/\{الاسم\}/g, name || '').replace(/\{البرنامج\}/g, prog) };
+}
 const needsExam = p => norm(p[COL.needExam]) === 'نعم';
 /** حالة اختبار القرآن لطالب: {ok, code: pass|fail|pending|incomplete|review, score, tester, note, message}. */
 function gateFor(ctx, email, name) {
   const man = ctx.manual[email];
   const k = nkey(name), r = ctx.exam.results[k];
   const base = { score: r ? r.score : null, tester: r ? r.tester : '', note: r ? r.note : '' };
+  const mx = ctx.exam.max || 50;
+  const pct = x => Math.round(x / mx * 1000) / 10;
+  base.percent = base.score !== null && base.score !== undefined ? pct(base.score) : null;
+  base.required = pct(ctx.exam.pass);
   const done = (code, ok) => Object.assign({ ok, code, message: ok ? '' : ctx.msg[code] }, base);
   if (man === 'ناجح') return done('pass', true);
   if (man === 'راسب') return done('fail', false);
@@ -303,7 +318,8 @@ function lookup(email) {
       const item = { program_id: prog, program_name: prog, student_name: en.name, completed: false, gate: null };
       if (needsExam(p)) {
         const g = gateFor(ctx, en.email, en.name);
-        if (!g.ok) { item.gate = { code: g.code, message: g.message }; return item; }
+        if (!g.ok) { item.gate = Object.assign({ code: g.code, message: g.message, percent: g.percent, required: g.required }, contactFor(g.code, en.name, prog)); return item; }
+        if (g.percent !== null) item.exam_percent = g.percent;
       }
       const c = ensureChoice(t, en.email, prog);
       t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
@@ -314,9 +330,10 @@ function lookup(email) {
 }
 /** يرفض أي عملية على برنامج يشترط اختبارًا لم يجتزه الطالب (حماية من جهة الخادم). */
 function requireExam(en, p) {
-  if (!needsExam(p)) return;
+  if (!needsExam(p)) return null;
   const g = gateFor(examContext(), en.email, en.name);
   if (!g.ok) throw new Error('exam_' + g.code);
+  return g;
 }
 
 // ===== 2) محتوى البرنامج =====
@@ -338,7 +355,7 @@ function program(email, prog) {
   prog = norm(prog);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
-  requireExam(en, p);
+  const gate = requireExam(en, p);
   const choices = choicesTable();
   const c = findChoice(choices, en.email, prog) || {};
   const cards = table(SH.cards).rows
@@ -356,6 +373,7 @@ function program(email, prog) {
   return {
     program: { id: prog, name: prog, intro: norm(p[COL.intro]) },
     student_name: en.name,
+    exam_percent: gate && gate.percent !== null ? gate.percent : null,
     completed: !!c[COL.completedAt],
     chosen_slot: chosen && slots.some(s => s.id === chosen) ? { id: chosen, label: chosen } : null,
     cards, slots
