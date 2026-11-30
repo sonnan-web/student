@@ -34,6 +34,10 @@ const store = {
 };
 
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// يحوّل [نص](رابط) إلى رابط قابل للضغط بعد تعقيم النص
+function rich(s) {
+  return esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
 function render(html) { $view.innerHTML = `<div class="fade">${html}</div>`; window.scrollTo(0, 0); }
 function errText(e) {
   const m = (e && (e.message || e.details)) || '';
@@ -108,7 +112,7 @@ function showIntro() {
     <div class="card">
       <span class="pill">${esc(d.program.name)}</span>
       <h1 style="margin-top:12px">${d.student_name ? 'أهلًا ' + esc(d.student_name) : 'أهلًا بك'}</h1>
-      <p class="body-text">${esc(d.program.intro || 'قبل الانضمام إلى جروب البرنامج، نعرض لك طريقة البرنامج في بطاقات قصيرة، وبعد كل بطاقة سؤال بسيط للتأكد من الفهم، ثم تختار فترة التسميع المناسبة لك.')}</p>
+      <p class="body-text">${rich(d.program.intro || 'قبل الانضمام إلى جروب البرنامج، نعرض لك طريقة البرنامج في بطاقات قصيرة، وبعد كل بطاقة سؤال بسيط للتأكد من الفهم، ثم تختار فترة التسميع المناسبة لك.')}</p>
       <p class="muted">${d.cards.length} بطاقات${d.slots.length ? ' + اختيار فترة التسميع' : ''}</p>
       <button class="btn block" id="start">ابدأ</button>
       ${backBtn()}
@@ -130,7 +134,7 @@ function showCard(i) {
     <div class="step-label">البطاقة ${i + 1} من ${state.data.cards.length}</div>
     <div class="card">
       <h2>${esc(c.title)}</h2>
-      <div class="body-text">${esc(c.body)}</div>
+      <div class="body-text">${rich(c.body)}</div>
       ${hasQ ? `
         <div class="q">
           <div class="q-title">${esc(c.question)}</div>
@@ -214,7 +218,7 @@ function showLinks(r) {
       <div class="big-check">✓</div>
       <h1>أتممت الخطوات بنجاح</h1>
       <p class="muted">برنامج <b>${esc(r.program_name)}</b>${r.slot_label ? ` — فترة التسميع: <b>${esc(r.slot_label)}</b>` : ''}</p>
-      ${r.final_note ? `<p class="body-text" style="text-align:start">${esc(r.final_note)}</p>` : ''}
+      ${r.final_note ? `<p class="body-text" style="text-align:start">${rich(r.final_note)}</p>` : ''}
       <div class="stack" style="margin-top:16px">
         ${r.group_link ? `<a class="btn wa block" href="${esc(r.group_link)}" target="_blank" rel="noopener">الانضمام إلى جروب البرنامج</a>` : '<p class="muted">سيُرسل رابط جروب البرنامج قريبًا.</p>'}
         ${r.slot_group_link ? `<a class="btn wa block" href="${esc(r.slot_group_link)}" target="_blank" rel="noopener">الانضمام إلى جروب التسميع</a>` : ''}
