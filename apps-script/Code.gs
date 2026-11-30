@@ -53,19 +53,47 @@ function table(name) {
   };
 }
 
+/** يوحّد كتابة اسم البرنامج للمطابقة: يزيل التشكيل والترقيم و«عن بعد» ويوحّد الهمزات. */
+function canon(s) {
+  return norm(s)
+    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/عن\s*بعد/g, ' ')
+    .replace(/[^\u0621-\u064A0-9a-zA-Z\s]/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+/** يطابق ما كُتب في عمود البرنامج للطالب مع برنامج من تبويب البرامج:
+ *  تطابق تام بعد التوحيد، وإلا أطول اسم برنامج يرد داخل النص (مثل «حفظ ... عن بعد.»). */
+function matchProgram(text, active) {
+  const c = canon(text);
+  if (!c) return null;
+  let best = null;
+  active.forEach(r => {
+    const pc = r._canon;
+    if (!pc) return;
+    if (pc === c) best = { r, len: 1e9 };
+    else if (c.indexOf(pc) >= 0 && (!best || pc.length > best.len)) best = { r, len: pc.length };
+  });
+  return best ? best.r : null;
+}
+
 function enrollment(email) {
   const e = normEmail(email);
   if (!e) return { name: '', programs: [] };
+  const active = table(SH.programs).rows
+    .filter(r => norm(r[COL.program]) && isOn(r[COL.active]))
+    .map(r => { r._canon = canon(r[COL.program]); return r; });
   let name = '';
-  const names = [];
+  const found = [];
   table(SH.students).rows.forEach(r => {
     if (normEmail(r[COL.email]) !== e) return;
     if (!name && norm(r[COL.name])) name = norm(r[COL.name]);
-    splitPrograms(r[COL.program]).forEach(p => { if (names.indexOf(p) < 0) names.push(p); });
+    splitPrograms(r[COL.program]).forEach(t => {
+      const m = matchProgram(t, active);
+      if (m && found.indexOf(m) < 0) found.push(m);
+    });
   });
-  const active = {};
-  table(SH.programs).rows.forEach(r => { if (norm(r[COL.program]) && isOn(r[COL.active])) active[norm(r[COL.program])] = r; });
-  return { email: e, name, programs: names.filter(n => active[n]).map(n => active[n]) };
+  return { email: e, name, programs: found };
 }
 function findChoice(t, email, prog) {
   return t.rows.find(r => normEmail(r[COL.email]) === email && norm(r[COL.program]) === prog);
