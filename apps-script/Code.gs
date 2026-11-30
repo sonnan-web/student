@@ -1,27 +1,37 @@
 /**
- * program-join — خادم الصفحة، مربوط بجدول Google Sheets.
- * يُلصق هذا الملف في: الجدول ← الإضافات (Extensions) ← Apps Script
- * ثم Deploy ← New deployment ← Web app (Execute as: Me، Who has access: Anyone).
+ * خادم صفحة انضمام الطلاب — مربوط بجدول «انضمام الطلاب للبرامج».
  *
- * الجدول يحتوي التبويبات: الطلاب، البرامج، البطاقات، الفترات، الاختيارات، الملخص.
- * الأعمدة تُقرأ بأسماء عناوينها في الصف الأول، فترتيبها لا يهم.
+ * مصادر البيانات:
+ *  - الطلاب: يُقرؤون من ملف ردود نموذج التسجيل (رابطه في تبويب «الإعدادات»)،
+ *    ومن تبويب «طلاب إضافيون» لمن ليس في النموذج.
+ *  - البرامج والبطاقات والفترات: من تبويباتها في هذا الجدول.
+ *  - ما يفعله الطالب يُكتب في «الاختيارات»، ومنه يُبنى «متابعة الطلاب» و«الملخص».
+ *
+ * بعد لصق الكود: Deploy ← Manage deployments ← ✏️ ← New version ← Deploy.
+ * ثم أعد تحميل الجدول ليظهر قائمة «المتابعة» أعلى الجدول.
  */
 
-const SH = { students: 'الطلاب', programs: 'البرامج', cards: 'البطاقات', slots: 'الفترات', choices: 'الاختيارات' };
+const SH = {
+  settings: 'الإعدادات', extra: 'طلاب إضافيون', programs: 'البرامج', cards: 'البطاقات',
+  slots: 'الفترات', choices: 'الاختيارات', tracking: 'متابعة الطلاب', summary: 'الملخص', bySlot: 'المسجلون في الفترات'
+};
 const COL = {
-  email: 'البريد الإلكتروني', name: 'الاسم', program: 'البرنامج',
+  email: 'البريد الإلكتروني', name: 'الاسم', phone: 'الجوال', program: 'البرنامج',
   groupLink: 'رابط جروب البرنامج', intro: 'رسالة الترحيب', finalNote: 'رسالة الختام', active: 'مفعّل',
   order: 'الترتيب', title: 'العنوان', body: 'الشرح', question: 'السؤال', correct: 'رقم الإجابة الصحيحة',
   slot: 'الفترة', capacity: 'السعة', slotLink: 'رابط جروب التسميع', slotActive: 'مفعّلة',
-  firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال'
+  firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
 };
+const CHOICE_HEADERS = [COL.email, COL.program, COL.slot, COL.firstSeen, COL.completedAt, COL.lastSeen, COL.lastCard, COL.totalCards];
 
+// ===== نقطة الدخول للصفحة =====
 function doGet(e) {
   const p = (e && e.parameter) || {};
   let out;
   try {
     if (p.action === 'lookup') out = { data: lookup(p.email) };
     else if (p.action === 'program') out = { data: program(p.email, p.program) };
+    else if (p.action === 'progress') out = { data: progress(p.email, p.program, p.step, p.total) };
     else if (p.action === 'complete') out = { data: complete(p.email, p.program, p.slot) };
     else out = { error: 'bad_action' };
   } catch (err) {
@@ -30,45 +40,77 @@ function doGet(e) {
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
+// ===== قائمة في الجدول =====
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('المتابعة')
+    .addItem('تحديث متابعة الطلاب والملخص الآن', 'refreshTracking')
+    .addItem('تفعيل التحديث التلقائي كل 10 دقائق', 'installAutoRefresh')
+    .addToUi();
+}
+function installAutoRefresh() {
+  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'refreshTracking').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('refreshTracking').timeBased().everyMinutes(10).create();
+  refreshTracking();
+  SpreadsheetApp.getActive().toast('تم: ستُحدَّث المتابعة والملخص تلقائيًا كل 10 دقائق.');
+}
+
 // ===== أدوات =====
 const norm = s => String(s == null ? '' : s).trim();
 const normEmail = s => norm(s).toLowerCase().replace(/\s+/g, '');
 const isOn = v => { const t = norm(v); return t === '' || t === 'نعم' || t === 'TRUE' || v === true; };
 const splitPrograms = s => norm(s).split(/[،,]/).map(norm).filter(String);
 
+function book() { return SpreadsheetApp.getActiveSpreadsheet(); }
 function sheet(name) {
-  const s = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(name);
+  const s = book().getSheetByName(name);
   if (!s) throw new Error('missing_sheet:' + name);
   return s;
 }
-/** يقرأ التبويب كقائمة كائنات حسب عناوين الأعمدة، مع رقم الصف. */
 function table(name) {
   const s = sheet(name);
   const values = s.getDataRange().getValues();
-  const head = values.shift().map(norm);
+  const head = (values.shift() || []).map(norm);
   return {
     sheet: s, head,
     col: h => head.indexOf(h) + 1,
     rows: values.map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, k) => { if (h) o[h] = r[k]; }); return o; })
   };
 }
+/** تبويب الاختيارات مع التأكد من وجود كل أعمدته. */
+function choicesTable() {
+  const s = sheet(SH.choices);
+  const head = s.getRange(1, 1, 1, Math.max(1, s.getLastColumn())).getValues()[0].map(norm);
+  const missing = CHOICE_HEADERS.filter(h => head.indexOf(h) < 0);
+  if (missing.length) s.getRange(1, head.filter(String).length + 1, 1, missing.length).setValues([missing]);
+  return table(SH.choices);
+}
+function setting(key) {
+  const s = book().getSheetByName(SH.settings);
+  if (!s) return '';
+  const row = s.getDataRange().getValues().find(r => norm(r[0]) === key);
+  return row ? norm(row[1]) : '';
+}
 
 /** يوحّد كتابة اسم البرنامج للمطابقة: يزيل التشكيل والترقيم و«عن بعد» ويوحّد الهمزات. */
 function canon(s) {
   return norm(s)
-    .replace(/[\u064B-\u0652\u0640]/g, '')
+    .replace(/[ً-ْـ]/g, '')
     .replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
     .replace(/عن\s*بعد/g, ' ')
-    .replace(/[^\u0621-\u064A0-9a-zA-Z\s]/g, ' ')
+    .replace(/[^ء-ي0-9a-zA-Z\s]/g, ' ')
     .replace(/\s+/g, ' ').trim();
 }
-/** يطابق ما كُتب في عمود البرنامج للطالب مع برنامج من تبويب البرامج:
- *  تطابق تام بعد التوحيد، وإلا أطول اسم برنامج يرد داخل النص (مثل «حفظ ... عن بعد.»). */
-function matchProgram(text, active) {
+function activePrograms() {
+  return table(SH.programs).rows
+    .filter(r => norm(r[COL.program]) && isOn(r[COL.active]))
+    .map(r => { r._canon = canon(r[COL.program]); return r; });
+}
+/** تطابق تام بعد التوحيد، وإلا أطول اسم برنامج يرد داخل النص. */
+function matchProgram(text, programs) {
   const c = canon(text);
   if (!c) return null;
   let best = null;
-  active.forEach(r => {
+  programs.forEach(r => {
     const pc = r._canon;
     if (!pc) return;
     if (pc === c) best = { r, len: 1e9 };
@@ -77,54 +119,112 @@ function matchProgram(text, active) {
   return best ? best.r : null;
 }
 
+// ===== قراءة الطلاب =====
+/** يقرأ ملف ردود النموذج: البرنامج من العمود الذي عنوانه فيه «البرنامج»،
+ *  والإيميل والاسم والجوال من أول خانة غير فارغة في الأعمدة التي عناوينها فيها «البريد» و«الاسم» و«الواتس/الجوال». */
+function readSource(full) {
+  const url = setting('رابط ملف التسجيل');
+  if (!url) return [];
+  const id = (url.match(/\/d\/([a-zA-Z0-9_-]+)/) || [null, url])[1];
+  const ss = SpreadsheetApp.openById(id);
+  const tab = setting('اسم ورقة الردود');
+  const sh = tab ? ss.getSheetByName(tab) : ss.getSheets()[0];
+  const values = sh.getDataRange().getValues();
+  const head = values.shift().map(norm);
+  const idx = test => head.map((h, i) => (test(h) ? i : -1)).filter(i => i >= 0);
+  const progCol = idx(h => h.indexOf('البرنامج') >= 0)[0];
+  const emailCols = idx(h => h.indexOf('البريد') >= 0 || /e-?mail/i.test(h));
+  const nameCols = idx(h => h.indexOf('الاسم') >= 0);
+  const phoneCols = idx(h => h.indexOf('الواتس') >= 0 || h.indexOf('الجوال') >= 0);
+  const first = (r, cols) => { for (const c of cols) { const v = r[c]; if (norm(v)) return v instanceof Date ? v : norm(v); } return ''; };
+  // باقي أسئلة النموذج: كل عنوان مرة واحدة، بأول قيمة غير فارغة
+  const used = [progCol].concat(emailCols, nameCols, phoneCols);
+  const extraHeads = [];
+  head.forEach((h, i) => { if (h && i > 0 && used.indexOf(i) < 0 && extraHeads.indexOf(h) < 0) extraHeads.push(h); });
+  return values.map(r => {
+    const o = { email: normEmail(first(r, emailCols)), name: norm(first(r, nameCols)), phone: norm(first(r, phoneCols)),
+                program: progCol == null ? '' : norm(r[progCol]) };
+    if (full) { o.registered = r[0]; o.extra = {}; extraHeads.forEach(h => { o.extra[h] = first(r, idx(x => x === h)); }); }
+    return o;
+  }).filter(s => s.email);
+}
+function readExtra(full) {
+  const s = book().getSheetByName(SH.extra);
+  if (!s) return [];
+  return table(SH.extra).rows.map(r => ({
+    email: normEmail(r[COL.email]), name: norm(r[COL.name]), phone: norm(r[COL.phone]), program: norm(r[COL.program]),
+    registered: '', extra: full ? {} : undefined
+  })).filter(s => s.email);
+}
+/** كل الطلاب (من النموذج + الإضافيين)، مع تخزين مؤقت لدقيقتين لتسريع الصفحة. */
+function allStudents() {
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('students');
+  if (hit) return JSON.parse(hit);
+  const list = readSource().concat(readExtra());
+  try { cache.put('students', JSON.stringify(list), 120); } catch (e) { /* أكبر من حد التخزين */ }
+  return list;
+}
+
 function enrollment(email) {
   const e = normEmail(email);
   if (!e) return { name: '', programs: [] };
-  const active = table(SH.programs).rows
-    .filter(r => norm(r[COL.program]) && isOn(r[COL.active]))
-    .map(r => { r._canon = canon(r[COL.program]); return r; });
+  const programs = activePrograms();
   let name = '';
   const found = [];
-  table(SH.students).rows.forEach(r => {
-    if (normEmail(r[COL.email]) !== e) return;
-    if (!name && norm(r[COL.name])) name = norm(r[COL.name]);
-    splitPrograms(r[COL.program]).forEach(t => {
-      const m = matchProgram(t, active);
+  allStudents().forEach(s => {
+    if (s.email !== e) return;
+    if (!name && s.name) name = s.name;
+    splitPrograms(s.program).forEach(t => {
+      const m = matchProgram(t, programs);
       if (m && found.indexOf(m) < 0) found.push(m);
     });
   });
   return { email: e, name, programs: found };
 }
+
+// ===== سجل الاختيارات =====
 function findChoice(t, email, prog) {
   return t.rows.find(r => normEmail(r[COL.email]) === email && norm(r[COL.program]) === prog);
+}
+function ensureChoice(t, email, prog) {
+  let c = findChoice(t, email, prog);
+  if (c) return c;
+  const row = new Array(t.head.length).fill('');
+  const now = new Date();
+  row[t.col(COL.email) - 1] = email; row[t.col(COL.program) - 1] = prog;
+  row[t.col(COL.firstSeen) - 1] = now; row[t.col(COL.lastSeen) - 1] = now;
+  t.sheet.appendRow(row);
+  c = { _row: t.sheet.getLastRow() };
+  c[COL.email] = email; c[COL.program] = prog; c[COL.firstSeen] = now;
+  t.rows.push(c);
+  return c;
+}
+function withLock(fn) {
+  const lock = LockService.getScriptLock(); lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
 }
 
 // ===== 1) البحث بالإيميل =====
 function lookup(email) {
   const en = enrollment(email);
   if (!en.programs.length) return [];
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try {
-    const t = table(SH.choices);
-    const now = new Date();
+  return withLock(() => {
+    const t = choicesTable();
     return en.programs.map(p => {
       const prog = norm(p[COL.program]);
-      let c = findChoice(t, en.email, prog);
-      if (!c) {
-        const row = new Array(t.head.length).fill('');
-        row[t.col(COL.email) - 1] = en.email; row[t.col(COL.program) - 1] = prog; row[t.col(COL.firstSeen) - 1] = now;
-        t.sheet.appendRow(row);
-        c = {};
-      }
+      const c = ensureChoice(t, en.email, prog);
+      t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
       return { program_id: prog, program_name: prog, student_name: en.name, completed: !!c[COL.completedAt] };
     });
-  } finally { lock.releaseLock(); }
+  });
 }
 
 // ===== 2) محتوى البرنامج =====
 function slotsOf(prog, choices, email) {
   return table(SH.slots).rows
     .filter(s => norm(s[COL.program]) === prog && norm(s[COL.slot]) && isOn(s[COL.slotActive]))
+    .sort((a, b) => (Number(a[COL.order]) || 0) - (Number(b[COL.order]) || 0))
     .map(s => {
       const label = norm(s[COL.slot]);
       const cap = norm(s[COL.capacity]) === '' ? null : Number(s[COL.capacity]);
@@ -139,7 +239,7 @@ function program(email, prog) {
   prog = norm(prog);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
-  const choices = table(SH.choices);
+  const choices = choicesTable();
   const c = findChoice(choices, en.email, prog) || {};
   const cards = table(SH.cards).rows
     .filter(r => norm(r[COL.program]) === prog && norm(r[COL.title]))
@@ -162,15 +262,31 @@ function program(email, prog) {
   };
 }
 
-// ===== 3) الإكمال وإرجاع الروابط =====
+// ===== 3) تسجيل التقدم في البطاقات =====
+function progress(email, prog, step, total) {
+  const en = enrollment(email);
+  prog = norm(prog);
+  if (!en.programs.some(x => norm(x[COL.program]) === prog)) throw new Error('not_enrolled');
+  step = Number(step) || 0; total = Number(total) || 0;
+  return withLock(() => {
+    const t = choicesTable();
+    const c = ensureChoice(t, en.email, prog);
+    const prev = Number(c[COL.lastCard]) || 0;
+    if (step > prev) t.sheet.getRange(c._row, t.col(COL.lastCard)).setValue(step);
+    if (total) t.sheet.getRange(c._row, t.col(COL.totalCards)).setValue(total);
+    t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
+    return true;
+  });
+}
+
+// ===== 4) الإكمال وإرجاع الروابط =====
 function complete(email, prog, slotId) {
   const en = enrollment(email);
   prog = norm(prog); slotId = norm(slotId);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
-  const lock = LockService.getScriptLock(); lock.waitLock(20000);
-  try {
-    const t = table(SH.choices);
+  return withLock(() => {
+    const t = choicesTable();
     const slots = slotsOf(prog, t, en.email);
     let slot = null;
     if (slots.length) {
@@ -180,19 +296,129 @@ function complete(email, prog, slotId) {
       const already = c0 && c0[COL.completedAt] && norm(c0[COL.slot]) === slot.id;
       if (slot.full && !already) throw new Error('slot_full');
     }
-    let c = findChoice(t, en.email, prog);
-    if (!c) {
-      const row = new Array(t.head.length).fill('');
-      row[t.col(COL.email) - 1] = en.email; row[t.col(COL.program) - 1] = prog; row[t.col(COL.firstSeen) - 1] = new Date();
-      t.sheet.appendRow(row);
-      c = { _row: t.sheet.getLastRow() };
-    }
+    const c = ensureChoice(t, en.email, prog);
+    const now = new Date();
     t.sheet.getRange(c._row, t.col(COL.slot)).setValue(slot ? slot.label : '');
-    if (!c[COL.completedAt]) t.sheet.getRange(c._row, t.col(COL.completedAt)).setValue(new Date());
+    t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(now);
+    if (!c[COL.completedAt]) t.sheet.getRange(c._row, t.col(COL.completedAt)).setValue(now);
     SpreadsheetApp.flush();
     return {
       program_name: prog, group_link: norm(p[COL.groupLink]), final_note: norm(p[COL.finalNote]),
       slot_label: slot ? slot.label : null, slot_group_link: slot ? slot.link || null : null
     };
-  } finally { lock.releaseLock(); }
+  });
+}
+
+// ===== 5) متابعة الطلاب والملخص =====
+const STATUS = {
+  none: 'لم يدخل', opened: 'دخل ولم يبدأ', reading: 'يقرأ البطاقات', slot: 'أنهى البطاقات ولم يختر الفترة',
+  done: 'أكمل', unknown: 'برنامجه غير موجود في تبويب البرامج'
+};
+const STATUS_COLOR = {
+  'لم يدخل': '#f3f3f3', 'دخل ولم يبدأ': '#fff4d6', 'يقرأ البطاقات': '#fde9c8',
+  'أنهى البطاقات ولم يختر الفترة': '#fbd9b0', 'أكمل': '#d9f0e1', 'برنامجه غير موجود في تبويب البرامج': '#f8d7d3'
+};
+
+function refreshTracking() {
+  CacheService.getScriptCache().remove('students');
+  const programs = activePrograms();
+  const choices = choicesTable().rows;
+  const byKey = {};
+  choices.forEach(r => { byKey[normEmail(r[COL.email]) + '|' + norm(r[COL.program])] = r; });
+
+  const students = readSource(true).concat(readExtra(true));
+  const extraHeads = [];
+  students.forEach(s => Object.keys(s.extra || {}).forEach(h => { if (extraHeads.indexOf(h) < 0) extraHeads.push(h); }));
+  const rows = [];
+  const seen = {};
+  students.forEach(s => {
+    const texts = splitPrograms(s.program);
+    (texts.length ? texts : ['']).forEach(t => {
+      const m = matchProgram(t, programs);
+      const prog = m ? norm(m[COL.program]) : t;
+      const key = s.email + '|' + prog;
+      if (seen[key]) return; seen[key] = true;
+      const c = m ? byKey[key] : null;
+      let status, prog_ = '';
+      if (!m) status = STATUS.unknown;
+      else if (!c) status = STATUS.none;
+      else if (c[COL.completedAt]) status = STATUS.done;
+      else {
+        const last = Number(c[COL.lastCard]) || 0, total = Number(c[COL.totalCards]) || 0;
+        status = !last ? STATUS.opened : (total && last >= total ? STATUS.slot : STATUS.reading);
+        if (last) prog_ = last + ' / ' + (total || '?');
+      }
+      if (c && c[COL.completedAt]) prog_ = 'مكتمل';
+      rows.push([s.name, s.email, s.phone, prog, status, prog_, c ? norm(c[COL.slot]) : '',
+                 c ? c[COL.firstSeen] || '' : '', c ? c[COL.lastSeen] || '' : '', c ? c[COL.completedAt] || '' : '',
+                 s.registered || ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || '')));
+    });
+  });
+  const order = Object.values(STATUS);
+  rows.sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || order.indexOf(a[4]) - order.indexOf(b[4]));
+
+  // متابعة الطلاب
+  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج'].concat(extraHeads);
+  writeTable(SH.tracking, head, rows, true);
+
+  // المسجلون في الفترات: من أكمل، مرتبون حسب البرنامج ثم ترتيب الفترة
+  const slotOrder = table(SH.slots).rows.map(x => norm(x[COL.program]) + '|' + norm(x[COL.slot]));
+  const inSlots = rows.filter(r => r[4] === STATUS.done)
+    .sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || slotOrder.indexOf(a[3] + '|' + a[6]) - slotOrder.indexOf(b[3] + '|' + b[6]))
+    .map(r => [r[3], r[6]].concat(r.slice(0, 3), r.slice(9)));
+  writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج'].concat(extraHeads), inSlots, false);
+  buildSummary(programs, rows, choices);
+}
+
+/** يكتب جدولًا كاملًا في تبويب (يُنشئه إن لم يوجد) مع تنسيق وفلتر. */
+function writeTable(name, head, rows, colorStatus) {
+  const tr = book().getSheetByName(name) || book().insertSheet(name);
+  const oldFilter = tr.getFilter(); if (oldFilter) oldFilter.remove();
+  tr.clear();
+  tr.setRightToLeft(true);
+  tr.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#e3f0ea');
+  if (rows.length) {
+    tr.getRange(2, 1, rows.length, head.length).setValues(rows);
+    if (colorStatus) {
+      tr.getRange(2, 5, rows.length, 1).setBackgrounds(rows.map(r => [STATUS_COLOR[r[4]] || '#ffffff']));
+      tr.getRange(2, 8, rows.length, 4).setNumberFormat('yyyy-mm-dd hh:mm');
+    } else {
+      tr.getRange(2, 6, rows.length, 2).setNumberFormat('yyyy-mm-dd hh:mm');
+    }
+  }
+  tr.setFrozenRows(1);
+  tr.getRange(1, 1, Math.max(rows.length + 1, 2), head.length).createFilter();
+  tr.setColumnWidths(1, head.length, 160);
+}
+
+function buildSummary(programs, rows, choices) {
+  // الملخص
+  const sm = book().getSheetByName(SH.summary) || book().insertSheet(SH.summary);
+  sm.clear();
+  sm.setRightToLeft(true);
+  const out = [['البرنامج', 'المسجلون', 'لم يدخلوا', 'دخلوا ولم يكملوا', 'أكملوا', 'نسبة الإكمال']];
+  programs.forEach(p => {
+    const name = norm(p[COL.program]);
+    const rs = rows.filter(r => r[3] === name);
+    const none = rs.filter(r => r[4] === STATUS.none).length, done = rs.filter(r => r[4] === STATUS.done).length;
+    out.push([name, rs.length, none, rs.length - none - done, done, rs.length ? done / rs.length : 0]);
+  });
+  const unknown = rows.filter(r => r[4] === STATUS.unknown);
+  if (unknown.length) out.push(['برامج غير موجودة في تبويب البرامج', unknown.length, '', '', '', '']);
+  sm.getRange(1, 1, out.length, 6).setValues(out);
+  sm.getRange(1, 1, 1, 6).setFontWeight('bold').setBackground('#e3f0ea');
+  sm.getRange(2, 6, out.length, 1).setNumberFormat('0%');
+
+  const slotRows = [['البرنامج', 'الفترة', 'عدد الطلاب', 'السعة']];
+  table(SH.slots).rows.filter(s => norm(s[COL.slot])).forEach(s => {
+    const prog = norm(s[COL.program]), label = norm(s[COL.slot]);
+    const n = choices.filter(r => norm(r[COL.program]) === prog && norm(r[COL.slot]) === label && r[COL.completedAt]).length;
+    slotRows.push([prog, label, n, norm(s[COL.capacity]) || 'بلا حد']);
+  });
+  const top = out.length + 3;
+  sm.getRange(top - 1, 1).setValue('توزيع الطلاب على فترات التسميع').setFontWeight('bold');
+  sm.getRange(top, 1, slotRows.length, 4).setValues(slotRows);
+  sm.getRange(top, 1, 1, 4).setFontWeight('bold').setBackground('#e3f0ea');
+  sm.getRange(top + slotRows.length + 1, 1).setValue('آخر تحديث: ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
+  sm.setColumnWidths(1, 6, 170);
 }

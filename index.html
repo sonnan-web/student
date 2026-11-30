@@ -184,9 +184,16 @@ function showIntro() {
 // ===== 4) البطاقات =====
 const totalSteps = () => state.data.cards.length + (state.data.slots.length ? 1 : 0);
 
+// يسجّل في الجدول أين وصل الطالب (دون انتظار الرد)
+function track(step) {
+  const d = state.data;
+  api('progress', { email: state.email, program: d.program.id, step, total: d.cards.length });
+}
+
 function showCard(i) {
   state.step = i;
   const d = state.data, c = d.cards[i];
+  track(i + 1);
   const hasQ = c.question && Array.isArray(c.options) && c.options.length > 1;
   const solved = !hasQ || state.answered[c.id];
   const last = i === d.cards.length - 1;
@@ -233,12 +240,13 @@ function slotParts(label) {
 }
 function showSlots(msg) {
   const d = state.data;
+  track(d.cards.length);
   render(`
     ${segs(d.cards.length, totalSteps())}
     <div class="step-row"><span>${esc(d.program.name)}</span><span>الخطوة الأخيرة</span></div>
     <div class="card">
       <div class="card-head"><span class="num">${I.clock}</span><h2>اختر فترة التسميع</h2></div>
-      <p class="lead">اختر الوقت الذي تستطيع الالتزام به يوميًا من الأحد إلى الخميس.</p>
+      <p class="lead">اختر الوقت الذي تستطيع الالتزام به يوميًا من الأحد إلى الخميس. الأوقات بتوقيت مكة المكرمة.</p>
       <div id="slots">${d.slots.map(s => {
         const p = slotParts(s.label), off = s.full && state.slotId !== s.id;
         return `<button class="option ${state.slotId === s.id ? 'sel' : ''} ${off ? 'faded' : ''}" data-id="${esc(s.id)}" ${off ? 'disabled' : ''}>
@@ -254,7 +262,45 @@ function showSlots(msg) {
     document.querySelectorAll('#slots .option').forEach(x => x.classList.toggle('sel', x === b));
     document.getElementById('done').disabled = false;
   });
+  document.getElementById('done').onclick = showSlotQuiz;
+}
+
+// سؤال تأكيد: ما الفترة التي اخترتها؟
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function showSlotQuiz() {
+  const d = state.data;
+  const chosen = d.slots.find(s => s.id === state.slotId);
+  if (!chosen) return showSlots('اختر فترة التسميع أولًا.');
+  const others = shuffle(d.slots.filter(s => s.id !== chosen.id)).slice(0, 3);
+  const opts = shuffle([chosen].concat(others));
+  render(`
+    ${segs(d.cards.length, totalSteps())}
+    <div class="step-row"><span>${esc(d.program.name)}</span><span>تأكيد الفترة</span></div>
+    <div class="card">
+      <div class="q" style="margin-top:0">
+        <div class="q-label">${I.help} للتأكيد</div>
+        <div class="q-title">ما هي فترة التسميع التي اخترتها؟</div>
+        <div id="opts">${opts.map((o, k) => { const p = slotParts(o.label); return `<button class="option" data-id="${esc(o.id)}"><span class="ltr">${LET[k]}</span><span class="txt"><b>${esc(p.name)}</b>${p.time ? ` <span class="muted">${esc(p.time)}</span>` : ''}</span></button>`; }).join('')}</div>
+        <div id="fb"></div>
+      </div>
+      <p class="muted" style="margin:14px 0 0">ستحضر التسميع في هذه الفترة يوميًا من الأحد إلى الخميس، فتأكد أنها تناسبك.</p>
+    </div>`,
+    `<button class="btn ghost back" id="prev" aria-label="تغيير الفترة">${I.prev}</button><button class="btn" id="done" disabled>تأكيد والانضمام ${I.next}</button>`);
+  document.getElementById('prev').onclick = () => showSlots();
   document.getElementById('done').onclick = finish;
+  document.querySelectorAll('#opts .option').forEach(b => b.onclick = () => {
+    const fb = document.getElementById('fb');
+    if (b.dataset.id === chosen.id) {
+      document.querySelectorAll('#opts .option').forEach(x => { x.disabled = true; x.classList.remove('wrong'); if (x !== b) x.classList.add('faded'); });
+      b.classList.add('right');
+      fb.innerHTML = `<div class="msg ok">${I.check}<span>صحيح، هذه فترتك.</span></div>`;
+      document.getElementById('done').disabled = false;
+    } else {
+      b.classList.add('wrong'); b.disabled = true;
+      fb.innerHTML = `<div class="msg bad">${I.warn}<span>ليست هذه الفترة التي اخترتها. انتبه لموعدك، وحاول مرة أخرى.</span></div>`;
+    }
+    fb.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  });
 }
 
 // ===== 6) النهاية: الروابط =====
@@ -287,7 +333,8 @@ function showLinks(r) {
         ${sp ? `<div class="fact">${I.clock}<div><div class="k">فترة التسميع</div><div class="v">${esc(sp.name)}${sp.time ? ' · ' + esc(sp.time) : ''}</div></div></div>` : ''}
       </div>
     </div>
-    ${r.final_note ? `<div class="card" style="margin-top:14px">${prose(r.final_note)}</div>` : ''}`,
+    ${r.final_note ? `<div class="card" style="margin-top:14px">${prose(r.final_note)}</div>` : ''}
+    ${!r.group_link ? `<div class="card" style="margin-top:14px"><div class="msg ok" style="margin:0">${I.chat}<span>سيصلك رابط قروب البرنامج قريبًا.</span></div></div>` : ''}`,
     `${r.slot_group_link ? `<a class="btn ghost" href="${esc(r.slot_group_link)}" target="_blank" rel="noopener">${I.chat} جروب التسميع</a>` : ''}
      ${r.group_link ? `<a class="btn wa" href="${esc(r.group_link)}" target="_blank" rel="noopener">${I.chat} الانضمام إلى القروب</a>` : ''}
      ${!r.group_link && multi() ? `<button class="btn ghost" id="home">برامجي</button>` : ''}`);
