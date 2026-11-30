@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>الانضمام إلى البرنامج</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="top"><span class="brand" id="orgName"></span><button class="btn ghost hidden" id="logoutBtn" style="min-height:38px;padding:6px 14px;font-size:14px">خروج</button></div>
+  <div id="view"></div>
+</div>
+
+<script src="config.js"></script>
+<script>
+const cfg = window.APP_CONFIG;
+// كل الطلبات تذهب إلى سكربت Google Apps Script المربوط بالجدول
+async function api(action, params) {
+  try {
+    const qs = new URLSearchParams({ action, ...params });
+    const res = await fetch(cfg.SCRIPT_URL + '?' + qs.toString());
+    const out = await res.json();
+    return out.error ? { error: { message: out.error } } : { data: out.data };
+  } catch (e) { return { error: { message: 'Failed to fetch' } }; }
+}
+const $view = document.getElementById('view');
+document.getElementById('orgName').textContent = cfg.ORG_NAME || '';
+
+const state = { email: '', programs: [], data: null, step: 0, answered: {}, slotId: null };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+};
+
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function render(html) { $view.innerHTML = `<div class="fade">${html}</div>`; window.scrollTo(0, 0); }
+function errText(e) {
+  const m = (e && (e.message || e.details)) || '';
+  if (m.includes('not_enrolled')) return 'لم نجد تسجيلك في هذا البرنامج.';
+  if (m.includes('slot_full')) return 'اكتملت هذه الفترة للتو، اختر فترة أخرى.';
+  if (m.includes('slot_required')) return 'اختر فترة التسميع أولًا.';
+  if (m.includes('Failed to fetch')) return 'تعذّر الاتصال، تحقّق من الإنترنت وحاول مجددًا.';
+  return 'حدث خطأ غير متوقع، حاول مجددًا.';
+}
+
+// ===== 1) الدخول =====
+function showLogin(msg) {
+  document.getElementById('logoutBtn').classList.add('hidden');
+  render(`
+    <div class="card">
+      <h1>أهلًا بك 👋</h1>
+      <p class="muted">أدخل البريد الإلكتروني الذي سجّلت به في البرنامج، لنعرض لك شرح برنامجك وخطوات الانضمام.</p>
+      <form id="f">
+        <label for="email">البريد الإلكتروني</label>
+        <input id="email" type="email" inputmode="email" autocomplete="email" required placeholder="name@example.com" value="${esc(store.get('pj_email') || '')}">
+        ${msg ? `<div class="msg bad">${msg}</div>` : ''}
+        <div style="margin-top:18px"><button class="btn block" id="go">متابعة</button></div>
+      </form>
+    </div>`);
+  document.getElementById('f').onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = document.getElementById('go'); btn.disabled = true; btn.textContent = 'جارٍ البحث…';
+    const email = document.getElementById('email').value.trim().toLowerCase();
+    const { data, error } = await api('lookup', { email: email });
+    if (error) return showLogin(errText(error));
+    if (!data || !data.length) return showLogin('لم نجد هذا البريد في قائمة المسجّلين. تأكّد من كتابته كما سجّلت به، أو تواصل مع إدارة البرنامج.');
+    state.email = email; state.programs = data; store.set('pj_email', email);
+    document.getElementById('logoutBtn').classList.remove('hidden');
+    if (data.length === 1) openProgram(data[0].program_id); else showPrograms();
+  };
+}
+document.getElementById('logoutBtn').onclick = () => { store.set('pj_email', null); showLogin(); };
+
+// ===== 2) اختيار البرنامج (إن كان مسجّلًا في أكثر من برنامج) =====
+function showPrograms() {
+  const name = state.programs[0]?.student_name;
+  render(`
+    <div class="card">
+      <h1>${name ? 'أهلًا ' + esc(name) : 'برامجك'}</h1>
+      <p class="muted">أنت مسجّل في أكثر من برنامج. أكمل خطوات كل برنامج على حدة.</p>
+      <div class="stack" style="margin-top:14px">
+        ${state.programs.map(p => `
+          <button class="option" data-id="${p.program_id}">
+            <span style="flex:1;font-weight:600">${esc(p.program_name)}</span>
+            ${p.completed ? '<span class="pill">مكتمل ✓</span>' : '<span class="muted">ابدأ ←</span>'}
+          </button>`).join('')}
+      </div>
+    </div>`);
+  $view.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openProgram(b.dataset.id));
+}
+
+// ===== 3) تحميل البرنامج =====
+async function openProgram(id) {
+  render(`<div class="card center muted">جارٍ التحميل…</div>`);
+  const { data, error } = await api('program', { email: state.email, program: id });
+  if (error) return render(`<div class="card"><div class="msg bad">${errText(error)}</div><button class="btn ghost block" style="margin-top:14px" onclick="showLogin()">رجوع</button></div>`);
+  state.data = data; state.step = 0; state.answered = {}; state.slotId = data.chosen_slot?.id || null;
+  if (data.completed) return showAlreadyDone();
+  showIntro();
+}
+
+function backBtn() { return state.programs.length > 1 ? `<button class="btn ghost block" style="margin-top:10px" onclick="showPrograms()">برامجي</button>` : ''; }
+
+function showIntro() {
+  const d = state.data;
+  render(`
+    <div class="card">
+      <span class="pill">${esc(d.program.name)}</span>
+      <h1 style="margin-top:12px">${d.student_name ? 'أهلًا ' + esc(d.student_name) : 'أهلًا بك'}</h1>
+      <p class="body-text">${esc(d.program.intro || 'قبل الانضمام إلى جروب البرنامج، نعرض لك طريقة البرنامج في بطاقات قصيرة، وبعد كل بطاقة سؤال بسيط للتأكد من الفهم، ثم تختار فترة التسميع المناسبة لك.')}</p>
+      <p class="muted">${d.cards.length} بطاقات${d.slots.length ? ' + اختيار فترة التسميع' : ''}</p>
+      <button class="btn block" id="start">ابدأ</button>
+      ${backBtn()}
+    </div>`);
+  document.getElementById('start').onclick = () => d.cards.length ? showCard(0) : showSlots();
+}
+
+// ===== 4) البطاقات =====
+function totalSteps() { return state.data.cards.length + (state.data.slots.length ? 1 : 0); }
+function progressBar(i) { return `<div class="progress"><i style="width:${Math.round(i / totalSteps() * 100)}%"></i></div>`; }
+
+function showCard(i) {
+  state.step = i;
+  const c = state.data.cards[i];
+  const hasQ = c.question && Array.isArray(c.options) && c.options.length > 1;
+  const solved = !hasQ || state.answered[c.id];
+  render(`
+    ${progressBar(i)}
+    <div class="step-label">البطاقة ${i + 1} من ${state.data.cards.length}</div>
+    <div class="card">
+      <h2>${esc(c.title)}</h2>
+      <div class="body-text">${esc(c.body)}</div>
+      ${hasQ ? `
+        <div class="q">
+          <div class="q-title">${esc(c.question)}</div>
+          <div id="opts">${c.options.map((o, k) => `<button class="option ${solved && k === c.correct_index ? 'right' : ''}" data-k="${k}" ${solved ? 'disabled' : ''}><span class="dot"></span><span>${esc(o)}</span></button>`).join('')}</div>
+          <div id="fb">${solved ? '<div class="msg ok">إجابة صحيحة ✓</div>' : ''}</div>
+        </div>` : ''}
+      <div class="row" style="margin-top:18px">
+        ${i > 0 ? '<button class="btn ghost" id="prev">السابق</button>' : ''}
+        <button class="btn" id="next" ${solved ? '' : 'disabled'}>${i === state.data.cards.length - 1 ? (state.data.slots.length ? 'اختيار فترة التسميع' : 'إنهاء') : 'التالي'}</button>
+      </div>
+    </div>`);
+  if (i > 0) document.getElementById('prev').onclick = () => showCard(i - 1);
+  document.getElementById('next').onclick = () => i < state.data.cards.length - 1 ? showCard(i + 1) : (state.data.slots.length ? showSlots() : finish());
+  if (hasQ && !solved) {
+    document.querySelectorAll('#opts .option').forEach(b => b.onclick = () => {
+      const k = +b.dataset.k;
+      const fb = document.getElementById('fb');
+      if (c.correct_index == null || k === c.correct_index) {
+        state.answered[c.id] = true;
+        document.querySelectorAll('#opts .option').forEach(x => { x.disabled = true; x.classList.remove('wrong'); });
+        b.classList.add('right');
+        fb.innerHTML = '<div class="msg ok">إجابة صحيحة ✓</div>';
+        document.getElementById('next').disabled = false;
+      } else {
+        b.classList.add('wrong'); b.disabled = true;
+        fb.innerHTML = '<div class="msg bad">ليست هذه الإجابة، راجع الشرح أعلاه وحاول مرة أخرى.</div>';
+      }
+    });
+  }
+}
+
+// ===== 5) فترة التسميع =====
+function showSlots(msg) {
+  const d = state.data;
+  render(`
+    ${progressBar(d.cards.length)}
+    <div class="step-label">الخطوة الأخيرة</div>
+    <div class="card">
+      <h2>اختر فترة التسميع المناسبة لك</h2>
+      <p class="muted">اختر الوقت الذي تستطيع الالتزام به يوميًا.</p>
+      <div id="slots">${d.slots.map(s => `
+        <button class="option ${state.slotId === s.id ? 'sel' : ''}" data-id="${s.id}" ${s.full && state.slotId !== s.id ? 'disabled' : ''}>
+          <span class="dot"></span><span style="flex:1">${esc(s.label)}</span>${s.full && state.slotId !== s.id ? '<span class="muted">مكتملة</span>' : ''}
+        </button>`).join('')}</div>
+      ${msg ? `<div class="msg bad">${msg}</div>` : ''}
+      <div class="row" style="margin-top:18px">
+        ${d.cards.length ? '<button class="btn ghost" id="prev">السابق</button>' : ''}
+        <button class="btn" id="done" ${state.slotId ? '' : 'disabled'}>تأكيد والانضمام</button>
+      </div>
+    </div>`);
+  if (d.cards.length) document.getElementById('prev').onclick = () => showCard(d.cards.length - 1);
+  document.querySelectorAll('#slots .option').forEach(b => b.onclick = () => {
+    state.slotId = b.dataset.id;
+    document.querySelectorAll('#slots .option').forEach(x => x.classList.toggle('sel', x === b));
+    document.getElementById('done').disabled = false;
+  });
+  document.getElementById('done').onclick = finish;
+}
+
+// ===== 6) النهاية: الروابط =====
+async function finish() {
+  const btn = document.getElementById('done') || document.getElementById('next');
+  if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
+  const { data, error } = await api('complete', { email: state.email, program: state.data.program.id, slot: state.slotId || '' });
+  if (error) {
+    if ((error.message || '').includes('slot_full')) {
+      const r = await api('program', { email: state.email, program: state.data.program.id });
+      if (!r.error) { state.data.slots = r.data.slots; state.slotId = null; }
+      return showSlots(errText(error));
+    }
+    return state.data.slots.length ? showSlots(errText(error)) : render(`<div class="card"><div class="msg bad">${errText(error)}</div></div>`);
+  }
+  const p = state.programs.find(x => x.program_id === state.data.program.id); if (p) p.completed = true;
+  showLinks(data);
+}
+
+function showLinks(r) {
+  render(`
+    <div class="progress"><i style="width:100%"></i></div>
+    <div class="card center">
+      <div class="big-check">✓</div>
+      <h1>أتممت الخطوات بنجاح</h1>
+      <p class="muted">برنامج <b>${esc(r.program_name)}</b>${r.slot_label ? ` — فترة التسميع: <b>${esc(r.slot_label)}</b>` : ''}</p>
+      ${r.final_note ? `<p class="body-text" style="text-align:start">${esc(r.final_note)}</p>` : ''}
+      <div class="stack" style="margin-top:16px">
+        ${r.group_link ? `<a class="btn wa block" href="${esc(r.group_link)}" target="_blank" rel="noopener">الانضمام إلى جروب البرنامج</a>` : '<p class="muted">سيُرسل رابط جروب البرنامج قريبًا.</p>'}
+        ${r.slot_group_link ? `<a class="btn wa block" href="${esc(r.slot_group_link)}" target="_blank" rel="noopener">الانضمام إلى جروب التسميع</a>` : ''}
+      </div>
+      ${backBtn()}
+    </div>`);
+}
+
+async function showAlreadyDone() {
+  const d = state.data;
+  render(`
+    <div class="card center">
+      <div class="big-check">✓</div>
+      <h1>سبق أن أتممت الخطوات</h1>
+      <p class="muted">برنامج <b>${esc(d.program.name)}</b>${d.chosen_slot ? ` — فترة التسميع: <b>${esc(d.chosen_slot.label)}</b>` : ''}</p>
+      <div class="stack" style="margin-top:16px">
+        <button class="btn block" id="links">عرض روابط الجروبات</button>
+        <button class="btn ghost block" id="review">مراجعة شرح البرنامج</button>
+      </div>
+      ${backBtn()}
+    </div>`);
+  document.getElementById('links').onclick = finish;
+  document.getElementById('review').onclick = () => { d.cards.forEach(c => state.answered[c.id] = true); d.cards.length ? showCard(0) : showSlots(); };
+}
+
+// البدء: إن كان البريد محفوظًا نُدخله مباشرة
+(async () => {
+  const saved = store.get('pj_email');
+  if (!saved) return showLogin();
+  const { data, error } = await api('lookup', { email: saved });
+  if (error || !data || !data.length) return showLogin();
+  state.email = saved; state.programs = data;
+  document.getElementById('logoutBtn').classList.remove('hidden');
+  data.length === 1 ? openProgram(data[0].program_id) : showPrograms();
+})();
+</script>
+</body>
+</html>
