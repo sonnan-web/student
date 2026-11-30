@@ -13,14 +13,14 @@
 
 const SH = {
   settings: 'الإعدادات', extra: 'طلاب إضافيون', programs: 'البرامج', cards: 'البطاقات',
-  slots: 'الفترات', choices: 'الاختيارات', tracking: 'متابعة الطلاب', summary: 'الملخص', bySlot: 'المسجلون في الفترات'
+  slots: 'الفترات', choices: 'الاختيارات', tracking: 'متابعة الطلاب', summary: 'الملخص', bySlot: 'المسجلون في الفترات', examManual: 'اعتماد يدوي للاختبار'
 };
 const COL = {
   email: 'البريد الإلكتروني', name: 'الاسم', phone: 'الجوال', program: 'البرنامج',
   groupLink: 'رابط جروب البرنامج', intro: 'رسالة الترحيب', finalNote: 'رسالة الختام', active: 'مفعّل',
   order: 'الترتيب', title: 'العنوان', body: 'الشرح', question: 'السؤال', correct: 'رقم الإجابة الصحيحة',
   slot: 'الفترة', capacity: 'السعة', slotLink: 'رابط جروب التسميع', slotActive: 'مفعّلة',
-  firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
+  needExam: 'يشترط اختبار القرآن', firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
 };
 const CHOICE_HEADERS = [COL.email, COL.program, COL.slot, COL.firstSeen, COL.completedAt, COL.lastSeen, COL.lastCard, COL.totalCards];
 
@@ -183,6 +183,92 @@ function enrollment(email) {
   return { email: e, name, programs: found };
 }
 
+// ===== اختبار القرآن (شرط القبول) =====
+const EXAM_MSG = {
+  fail: 'لم تجتز اختبار حفظ القرآن الكريم المطلوب للالتحاق بهذا البرنامج. نشكر لك سعيك، وللاستفسار تواصل مع إدارة البرنامج.',
+  pending: 'لم تُسجَّل نتيجة اختبارك بعد. سيتواصل معك المختبر، وبعد اجتيازه ادخل هنا مرة أخرى لإكمال الخطوات.',
+  incomplete: 'لم يكتمل اختبارك بعد. تواصل مع إدارة البرنامج لترتيب موعد جديد.',
+  review: 'تعذّر ربط نتيجة اختبارك باسمك تلقائيًا. تواصل مع إدارة البرنامج لتأكيدها.'
+};
+/** مفتاح مقارنة الأسماء: يوحّد الهمزات والتاء المربوطة والياء ويحذف المسافات (فيتطابق «عبد الله» و«عبدالله»). */
+function nkey(s) {
+  return norm(s).replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+    .replace(/[^\u0621-\u064A0-9a-zA-Z]/g, '').toLowerCase();
+}
+/** يحوّل الدرجة المكتوبة إلى رقم: «50» و«.45» و«6.5» و«٤٥» و«45/50»؛ وما سوى ذلك (نص) يرجع null. */
+function toScore(v) {
+  if (typeof v === 'number') return v;
+  const t = norm(v).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+  const m = t.match(/^\.?\s*(\d+(?:\.\d+)?)\s*(?:\/\s*\d+)?$/);
+  return m ? Number(m[1]) : null;
+}
+/** نتائج الاختبار من ملف الرصد: لكل اسم آخر درجة رقمية صحيحة. تُقرأ آخر خانة عنوانها «اسم الطالب المسجل فيه». */
+function readExam() {
+  const url = setting('رابط ملف اختبار القرآن');
+  if (!url) return { results: {}, pass: 30, max: 50, on: false };
+  const pass = Number(setting('درجة الاجتياز')) || 30, max = Number(setting('الدرجة الكاملة')) || 50;
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('exam');
+  if (hit) return JSON.parse(hit);
+  const id = (url.match(/\/d\/([a-zA-Z0-9_-]+)/) || [null, url])[1];
+  const ss = SpreadsheetApp.openById(id);
+  const tab = setting('اسم ورقة الاختبار');
+  const sh = tab ? ss.getSheetByName(tab) : ss.getSheets()[0];
+  const values = sh.getDataRange().getValues();
+  const head = values.shift().map(norm);
+  const last = re => { let k = -1; head.forEach((h, i) => { if (re.test(h)) k = i; }); return k; };
+  const nameCol = last(/اسم الطالب المسجل فيه/), scoreCol = last(/الدر[جح]/), noteCol = last(/ملاحظات/), testerCol = last(/المختبر/);
+  const results = {};
+  if (nameCol >= 0 && scoreCol >= 0) {
+    values.forEach(r => {
+      const name = norm(r[nameCol]); if (!name) return;
+      const k = nkey(name), sc = toScore(r[scoreCol]);
+      const cur = results[k] || { name, score: null, status: 'incomplete', tester: '', note: '', at: '' };
+      if (sc !== null) { cur.score = sc; cur.status = sc >= pass ? 'pass' : 'fail'; }
+      else if (cur.score === null) cur.note = norm(r[scoreCol]);
+      cur.tester = norm(r[testerCol]) || cur.tester;
+      if (noteCol >= 0 && norm(r[noteCol])) cur.note = norm(r[noteCol]);
+      cur.at = r[0] instanceof Date ? r[0].getTime() : String(r[0] || '');
+      cur.name = name;
+      results[k] = cur;
+    });
+  }
+  const out = { results, pass, max, on: true };
+  try { cache.put('exam', JSON.stringify(out), 120); } catch (e) { /* أكبر من حد التخزين */ }
+  return out;
+}
+function readManual() {
+  const s = book().getSheetByName(SH.examManual);
+  if (!s) return {};
+  const m = {};
+  table(SH.examManual).rows.forEach(r => { const e = normEmail(r[COL.email]); const d = norm(r['القرار']); if (e && d) m[e] = d; });
+  return m;
+}
+/** سياق الاختبار يُبنى مرة واحدة: النتائج، الاعتماد اليدوي، والأسماء المكررة بإيميلات مختلفة. */
+function examContext() {
+  const dup = {};
+  allStudents().forEach(s => { const k = nkey(s.name); if (!k) return; (dup[k] = dup[k] || {})[s.email] = 1; });
+  return { exam: readExam(), manual: readManual(), dup, msg: {
+    fail: setting('رسالة الراسب') || EXAM_MSG.fail, pending: setting('رسالة لم يُختبر') || EXAM_MSG.pending,
+    incomplete: setting('رسالة اختبار غير مكتمل') || EXAM_MSG.incomplete, review: setting('رسالة تعذر المطابقة') || EXAM_MSG.review } };
+}
+const needsExam = p => norm(p[COL.needExam]) === 'نعم';
+/** حالة اختبار القرآن لطالب: {ok, code: pass|fail|pending|incomplete|review, score, tester, note, message}. */
+function gateFor(ctx, email, name) {
+  const man = ctx.manual[email];
+  const k = nkey(name), r = ctx.exam.results[k];
+  const base = { score: r ? r.score : null, tester: r ? r.tester : '', note: r ? r.note : '' };
+  const done = (code, ok) => Object.assign({ ok, code, message: ok ? '' : ctx.msg[code] }, base);
+  if (man === 'ناجح') return done('pass', true);
+  if (man === 'راسب') return done('fail', false);
+  if (!k) return done('review', false);
+  if (Object.keys(ctx.dup[k] || {}).length > 1) return done('review', false);
+  if (!r) return done('pending', false);
+  if (r.status === 'pass') return done('pass', true);
+  if (r.status === 'fail') return done('fail', false);
+  return done('incomplete', false);
+}
+
 // ===== سجل الاختيارات =====
 function findChoice(t, email, prog) {
   return t.rows.find(r => normEmail(r[COL.email]) === email && norm(r[COL.program]) === prog);
@@ -209,15 +295,28 @@ function withLock(fn) {
 function lookup(email) {
   const en = enrollment(email);
   if (!en.programs.length) return [];
+  const ctx = en.programs.some(needsExam) ? examContext() : null;
   return withLock(() => {
     const t = choicesTable();
     return en.programs.map(p => {
       const prog = norm(p[COL.program]);
+      const item = { program_id: prog, program_name: prog, student_name: en.name, completed: false, gate: null };
+      if (needsExam(p)) {
+        const g = gateFor(ctx, en.email, en.name);
+        if (!g.ok) { item.gate = { code: g.code, message: g.message }; return item; }
+      }
       const c = ensureChoice(t, en.email, prog);
       t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
-      return { program_id: prog, program_name: prog, student_name: en.name, completed: !!c[COL.completedAt] };
+      item.completed = !!c[COL.completedAt];
+      return item;
     });
   });
+}
+/** يرفض أي عملية على برنامج يشترط اختبارًا لم يجتزه الطالب (حماية من جهة الخادم). */
+function requireExam(en, p) {
+  if (!needsExam(p)) return;
+  const g = gateFor(examContext(), en.email, en.name);
+  if (!g.ok) throw new Error('exam_' + g.code);
 }
 
 // ===== 2) محتوى البرنامج =====
@@ -239,6 +338,7 @@ function program(email, prog) {
   prog = norm(prog);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
+  requireExam(en, p);
   const choices = choicesTable();
   const c = findChoice(choices, en.email, prog) || {};
   const cards = table(SH.cards).rows
@@ -266,7 +366,9 @@ function program(email, prog) {
 function progress(email, prog, step, total) {
   const en = enrollment(email);
   prog = norm(prog);
-  if (!en.programs.some(x => norm(x[COL.program]) === prog)) throw new Error('not_enrolled');
+  const pp = en.programs.find(x => norm(x[COL.program]) === prog);
+  if (!pp) throw new Error('not_enrolled');
+  requireExam(en, pp);
   step = Number(step) || 0; total = Number(total) || 0;
   return withLock(() => {
     const t = choicesTable();
@@ -285,6 +387,7 @@ function complete(email, prog, slotId) {
   prog = norm(prog); slotId = norm(slotId);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
+  requireExam(en, p);
   return withLock(() => {
     const t = choicesTable();
     const slots = slotsOf(prog, t, en.email);
@@ -312,11 +415,13 @@ function complete(email, prog, slotId) {
 // ===== 5) متابعة الطلاب والملخص =====
 const STATUS = {
   none: 'لم يدخل', opened: 'دخل ولم يبدأ', reading: 'يقرأ البطاقات', slot: 'أنهى البطاقات ولم يختر الفترة',
-  done: 'أكمل', unknown: 'برنامجه غير موجود في تبويب البرامج'
+  done: 'أكمل', unknown: 'برنامجه غير موجود في تبويب البرامج',
+  examFail: 'لم يجتز اختبار القرآن', examWait: 'بانتظار اختبار القرآن', examReview: 'نتيجة الاختبار تحتاج مراجعة'
 };
 const STATUS_COLOR = {
   'لم يدخل': '#f3f3f3', 'دخل ولم يبدأ': '#fff4d6', 'يقرأ البطاقات': '#fde9c8',
-  'أنهى البطاقات ولم يختر الفترة': '#fbd9b0', 'أكمل': '#d9f0e1', 'برنامجه غير موجود في تبويب البرامج': '#f8d7d3'
+  'أنهى البطاقات ولم يختر الفترة': '#fbd9b0', 'أكمل': '#d9f0e1', 'برنامجه غير موجود في تبويب البرامج': '#f8d7d3',
+  'لم يجتز اختبار القرآن': '#f8d7d3', 'بانتظار اختبار القرآن': '#eee8f8', 'نتيجة الاختبار تحتاج مراجعة': '#f8d7d3'
 };
 
 function refreshTracking() {
@@ -327,6 +432,10 @@ function refreshTracking() {
   choices.forEach(r => { byKey[normEmail(r[COL.email]) + '|' + norm(r[COL.program])] = r; });
 
   const students = readSource(true).concat(readExtra(true));
+  const ctx = examContext();
+  const EXAM_LABEL = { pass: 'اجتاز', fail: 'راسب', pending: 'بانتظار الاختبار', incomplete: 'اختبار غير مكتمل', review: 'اسم مكرر أو غير مطابق: راجع' };
+  const nameOf = {};
+  students.forEach(x => { if (x.name && !nameOf[x.email]) nameOf[x.email] = x.name; });
   const extraHeads = [];
   students.forEach(s => Object.keys(s.extra || {}).forEach(h => { if (extraHeads.indexOf(h) < 0) extraHeads.push(h); }));
   const rows = [];
@@ -339,8 +448,10 @@ function refreshTracking() {
       const key = s.email + '|' + prog;
       if (seen[key]) return; seen[key] = true;
       const c = m ? byKey[key] : null;
-      let status, prog_ = '';
+      let status, prog_ = '', gate = null;
+      if (m && needsExam(m)) gate = gateFor(ctx, s.email, nameOf[s.email] || s.name);
       if (!m) status = STATUS.unknown;
+      else if (gate && !gate.ok && !(c && c[COL.completedAt])) status = gate.code === 'fail' ? STATUS.examFail : (gate.code === 'review' ? STATUS.examReview : STATUS.examWait);
       else if (!c) status = STATUS.none;
       else if (c[COL.completedAt]) status = STATUS.done;
       else {
@@ -351,22 +462,23 @@ function refreshTracking() {
       if (c && c[COL.completedAt]) prog_ = 'مكتمل';
       rows.push([s.name, s.email, s.phone, prog, status, prog_, c ? norm(c[COL.slot]) : '',
                  c ? c[COL.firstSeen] || '' : '', c ? c[COL.lastSeen] || '' : '', c ? c[COL.completedAt] || '' : '',
-                 s.registered || ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || '')));
+                 s.registered || '',
+                 gate ? EXAM_LABEL[gate.code] : '', gate && gate.score !== null ? gate.score : '', gate ? gate.tester : '', gate ? gate.note : ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || '')));
     });
   });
   const order = Object.values(STATUS);
   rows.sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || order.indexOf(a[4]) - order.indexOf(b[4]));
 
   // متابعة الطلاب
-  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج'].concat(extraHeads);
+  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار', 'المختبر', 'ملاحظات المختبر'].concat(extraHeads);
   writeTable(SH.tracking, head, rows, true);
 
   // المسجلون في الفترات: من أكمل، مرتبون حسب البرنامج ثم ترتيب الفترة
   const slotOrder = table(SH.slots).rows.map(x => norm(x[COL.program]) + '|' + norm(x[COL.slot]));
   const inSlots = rows.filter(r => r[4] === STATUS.done)
     .sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || slotOrder.indexOf(a[3] + '|' + a[6]) - slotOrder.indexOf(b[3] + '|' + b[6]))
-    .map(r => [r[3], r[6]].concat(r.slice(0, 3), r.slice(9)));
-  writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج'].concat(extraHeads), inSlots, false);
+    .map(r => [r[3], r[6]].concat(r.slice(0, 3), [r[9], r[10], r[11], r[12]], r.slice(15)));
+  writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار'].concat(extraHeads), inSlots, false);
   buildSummary(programs, rows, choices);
 }
 

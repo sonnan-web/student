@@ -84,6 +84,7 @@ function prose(text) {
 function errText(e) {
   const m = (e && (e.message || e.details)) || '';
   if (m.includes('not_enrolled')) return 'لم نجد تسجيلك في هذا البرنامج.';
+  if (m.includes('exam_')) return 'نتيجة اختبار القرآن لا تسمح بالمتابعة. تواصل مع إدارة البرنامج.';
   if (m.includes('slot_full')) return 'اكتملت هذه الفترة للتو، اختر فترة أخرى.';
   if (m.includes('slot_required')) return 'اختر فترة التسميع أولًا.';
   if (m.includes('Failed to fetch')) return 'تعذّر الاتصال، تحقّق من الإنترنت وحاول مجددًا.';
@@ -143,14 +144,38 @@ function showPrograms() {
         <button class="option prog-item" data-id="${esc(p.program_id)}">
           <span class="num">${I.book}</span>
           <span class="txt"><b>${esc(p.program_name)}</b></span>
-          ${p.completed ? `<span class="chip ok">${I.check} مكتمل</span>` : `<span class="chip gold">ابدأ</span>`}
+          ${p.gate ? `<span class="chip gold">${p.gate.code === 'fail' ? 'غير مجتاز' : 'الاختبار'}</span>` : p.completed ? `<span class="chip ok">${I.check} مكتمل</span>` : `<span class="chip gold">ابدأ</span>`}
         </button>`).join('')}
     </div>`);
   $view.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openProgram(b.dataset.id));
 }
 
+// ===== شرط اختبار القرآن: شاشة التوقف =====
+function showGate(item) {
+  const g = item.gate, failed = g.code === 'fail';
+  const title = failed ? 'لم تجتز اختبار القرآن' : g.code === 'pending' ? 'نتيجة اختبارك لم تصل بعد' : 'تواصل مع إدارة البرنامج';
+  render(`
+    <div class="card center">
+      <div class="done-icon" style="background:var(--gold-soft);color:var(--gold)">${failed ? I.warn : I.clock}</div>
+      <span class="chip gold">${esc(item.program_name)}</span>
+      <h1 style="margin-top:12px">${title}</h1>
+      <p class="lead" style="margin-bottom:0">${esc(g.message)}</p>
+    </div>`,
+    `${multi() ? `<button class="btn ghost back" id="home">${I.prev}</button>` : ''}${failed ? '' : `<button class="btn" id="again">تحديث النتيجة</button>`}`);
+  if (multi()) document.getElementById('home').onclick = showPrograms;
+  const again = document.getElementById('again');
+  if (again) again.onclick = async () => {
+    again.disabled = true; again.textContent = 'جارٍ التحقق…';
+    const { data } = await api('lookup', { email: state.email });
+    if (data && data.length) { state.programs = data; const n = data.find(p => p.program_id === item.program_id); n && n.gate ? showGate(n) : openProgram(item.program_id); }
+    else showGate(item);
+  };
+}
+
 // ===== 3) تحميل البرنامج =====
 async function openProgram(id) {
+  const item = state.programs.find(p => p.program_id === id);
+  if (item && item.gate) return showGate(item);
   render(`<div class="card center muted" style="margin-top:20px">جارٍ التحميل…</div>`);
   const { data, error } = await api('program', { email: state.email, program: id });
   if (error) return render(`<div class="card"><div class="msg bad">${I.warn}<span>${errText(error)}</span></div></div>`, `<button class="btn ghost" id="b">رجوع</button>`) || (document.getElementById('b').onclick = () => (multi() ? showPrograms() : showLogin()));
