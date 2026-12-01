@@ -91,7 +91,11 @@ function clearCaches() {
 
 // ===== أدوات =====
 const norm = s => String(s == null ? '' : s).trim();
-const normEmail = s => norm(s).toLowerCase().replace(/\s+/g, '');
+/** يوحّد الإيميل: يحذف علامات الاتجاه الخفية (تأتي من النسخ على الجوال)، والمسافات، ونقطة أو فاصلة في آخره، ويحوّل الأرقام العربية. */
+const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00A0]/g;
+const normEmail = s => norm(String(s == null ? '' : s).replace(INVISIBLE, '')).toLowerCase()
+  .replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\s+/g, '').replace(/[.,،;؛:]+$/, '');
+const validEmail = e => /^[a-z0-9._%+\-]+@[a-z0-9\-]+(\.[a-z0-9\-]+)*\.[a-z]{2,}$/.test(e);
 const isOn = v => { const t = norm(v); return t === '' || t === 'نعم' || t === 'TRUE' || v === true; };
 const splitPrograms = s => norm(s).split(/[،,]/).map(norm).filter(String);
 
@@ -529,12 +533,13 @@ function complete(email, prog, slotId, phone) {
 const STATUS = {
   none: 'لم يدخل', opened: 'دخل ولم يبدأ', reading: 'يقرأ البطاقات', slot: 'أنهى البطاقات ولم يختر الفترة',
   done: 'أكمل', unknown: 'برنامجه غير موجود في تبويب البرامج',
+  badEmail: 'بريد غير صالح: لا يستطيع الدخول',
   examFail: 'لم يجتز اختبار القرآن', examWait: 'بانتظار اختبار القرآن', examReview: 'نتيجة الاختبار تحتاج مراجعة'
 };
 const STATUS_COLOR = {
   'لم يدخل': '#f3f3f3', 'دخل ولم يبدأ': '#fff4d6', 'يقرأ البطاقات': '#fde9c8',
   'أنهى البطاقات ولم يختر الفترة': '#fbd9b0', 'أكمل': '#d9f0e1', 'برنامجه غير موجود في تبويب البرامج': '#f8d7d3',
-  'لم يجتز اختبار القرآن': '#f8d7d3', 'بانتظار اختبار القرآن': '#eee8f8', 'نتيجة الاختبار تحتاج مراجعة': '#f8d7d3'
+  'بريد غير صالح: لا يستطيع الدخول': '#f8d7d3', 'لم يجتز اختبار القرآن': '#f8d7d3', 'بانتظار اختبار القرآن': '#eee8f8', 'نتيجة الاختبار تحتاج مراجعة': '#f8d7d3'
 };
 
 function refreshTracking() {
@@ -565,7 +570,8 @@ function refreshTracking() {
       const c = m ? byKey[key] : null;
       let status, prog_ = '', gate = null;
       if (m && needsExam(m)) gate = gateFor(ctx, s.email, nameOf[s.email] || s.name);
-      if (!m) status = STATUS.unknown;
+      if (!validEmail(s.email)) status = STATUS.badEmail;
+      else if (!m) status = STATUS.unknown;
       else if (gate && !gate.ok && !(c && c[COL.completedAt])) status = gate.code === 'fail' ? STATUS.examFail : (gate.code === 'review' ? STATUS.examReview : STATUS.examWait);
       else if (!c) status = STATUS.none;
       else if (c[COL.completedAt]) status = STATUS.done;

@@ -128,7 +128,7 @@ function showLogin(msg) {
   f.onsubmit = async ev => {
     ev.preventDefault();
     const btn = document.getElementById('go'); btn.disabled = true; btn.textContent = 'جارٍ البحث…';
-    const email = document.getElementById('email').value.trim().toLowerCase();
+    const email = document.getElementById('email').value.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF\u00A0\s]/g, '').toLowerCase().replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[.,،;؛:]+$/, '');
     const { data, error } = await api('lookup', { email });
     if (error) return showLogin(errText(error));
     if (!data || !data.length) return showLogin('لم نجد هذا البريد في قائمة المسجّلين. تأكّد من كتابته كما سجّلت به، أو تواصل مع إدارة البرنامج.');
