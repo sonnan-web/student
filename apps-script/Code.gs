@@ -218,13 +218,13 @@ function allStudents() {
   return list;
 }
 
-function enrollment(email) {
+function enrollmentFrom(list, email) {
   const e = normEmail(email);
   if (!e) return { name: '', programs: [] };
   const programs = activePrograms();
   let name = '', phone = '';
   const found = [];
-  allStudents().forEach(s => {
+  list.forEach(s => {
     if (s.email !== e) return;
     if (!name && s.name) name = s.name;
     if (!phone && s.phone) phone = s.phone;
@@ -234,6 +234,20 @@ function enrollment(email) {
     });
   });
   return { email: e, name, phone, programs: found };
+}
+
+/** بحث عن الطالب. إن لم يُوجد، فربما سجّل للتو ولم تصل بياناته الذاكرة المؤقتة: نعيد قراءة ملف التسجيل مرة واحدة (بحدّ أقصى مرة كل 20 ثانية للجميع). */
+function enrollment(email) {
+  let en = enrollmentFrom(allStudents(), email);
+  if (!en.programs.length && normEmail(email)) {
+    const cache = CacheService.getScriptCache();
+    if (!cache.get('recheck')) {
+      cache.put('recheck', '1', 20);
+      cache.remove('students');
+      en = enrollmentFrom(allStudents(), email);
+    }
+  }
+  return en;
 }
 
 // ===== اختبار القرآن (شرط القبول) =====
