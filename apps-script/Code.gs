@@ -17,7 +17,7 @@ const SH = {
 };
 const COL = {
   email: 'البريد الإلكتروني', name: 'الاسم', phone: 'الجوال', program: 'البرنامج',
-  groupLink: 'رابط جروب البرنامج', intro: 'رسالة الترحيب', finalNote: 'رسالة الختام', active: 'مفعّل',
+  groupLink: 'رابط جروب البرنامج', intro: 'رسالة الترحيب', finalNote: 'رسالة الختام', guide: 'رابط الدليل', active: 'مفعّل',
   order: 'الترتيب', title: 'العنوان', body: 'الشرح', question: 'السؤال', correct: 'رقم الإجابة الصحيحة',
   slot: 'الفترة', capacity: 'السعة', slotLink: 'رابط جروب التسميع', slotActive: 'مفعّلة',
   needExam: 'يشترط اختبار القرآن', firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', groupPhone: 'رقم القروب', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
@@ -448,7 +448,7 @@ function complete(email, prog, slotId, phone) {
     }
     SpreadsheetApp.flush();
     return {
-      program_name: prog, group_link: norm(p[COL.groupLink]), final_note: norm(p[COL.finalNote]),
+      program_name: prog, group_link: norm(p[COL.groupLink]), final_note: norm(p[COL.finalNote]), guide_link: norm(p[COL.guide]),
       slot_label: slot ? slot.label : null, slot_group_link: slot ? slot.link || null : null,
       slot_notice: setting('تنبيه الفترات')
     };

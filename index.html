@@ -32,6 +32,8 @@ const I = {
   cards: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="14" height="14" rx="3"/><path d="M21 8v9a3 3 0 0 1-3 3"/></svg>',
   help: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7"/><path d="M12 17h.01"/></svg>',
   warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/></svg>',
+  doc: '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 13h6"/><path d="M9 17h6"/></svg>',
+  ext: '<svg viewBox="0 0 24 24"><path d="M7 17L17 7"/><path d="M8 7h9v9"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>'
 };
 document.getElementById('logo').innerHTML = I.book;
@@ -340,36 +342,52 @@ function showSlotQuiz() {
 }
 
 // ===== رقم الواتس اب قبل القروب =====
-const cleanPhone = v => String(v || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[^\d+]/g, '');
-const validPhone = v => cleanPhone(v).replace(/\D/g, '').length >= 8;
+const toDigits = v => String(v || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d));
+/** يوحّد الرقم إلى +رمز_الدولة…؛ ويرفض الرقم المحلي (يبدأ بصفر واحد) أو القصير. */
+function normPhone(v) {
+  let t = toDigits(v).replace(/[^\d+]/g, '');
+  if (!t) return { ok: false, value: '', error: '' };
+  if (t.startsWith('00')) t = '+' + t.slice(2);
+  if (!t.startsWith('+')) {
+    if (t.startsWith('0')) return { ok: false, value: t, error: 'هذا رقم محلي. أضف المفتاح الدولي بدل الصفر، مثل: +966 للسعودية.' };
+    if (t.length >= 11) t = '+' + t;
+    else return { ok: false, value: t, error: 'ابدأ الرقم بـ + ثم رمز الدولة، مثل: +966501234567' };
+  }
+  const n = t.replace(/\D/g, '').length;
+  if (n < 10) return { ok: false, value: t, error: 'الرقم قصير. تأكد أنه مكتوب كاملًا مع المفتاح الدولي.' };
+  if (n > 15) return { ok: false, value: t, error: 'الرقم أطول من المعتاد، راجعه.' };
+  return { ok: true, value: t, error: '' };
+}
 function showPhone() {
   const d = state.data;
-  if (state.phone === undefined) state.phone = cleanPhone(d.phone);
+  if (state.phone === undefined) state.phone = d.phone || '';
   let sure = false;
   render(`
     ${segs(totalSteps(), totalSteps())}
     <div class="step-row"><span>${esc(d.program.name)}</span><span>خطوة أخيرة</span></div>
     <div class="card">
       <div class="card-head"><span class="num">${I.chat}</span><h2>رقم الواتس اب</h2></div>
-      <p class="lead">اكتب الرقم الذي ستنضم به إلى القروب، حتى نعرفك عند طلب الانضمام. اكتبه مع رمز الدولة.</p>
-      <label for="ph">رقم الواتس اب</label>
-      <input id="ph" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" placeholder="+9665XXXXXXXX" value="${esc(state.phone)}" style="width:100%;font:inherit;font-size:18px;color:var(--ink);background:var(--surface);border:1.5px solid var(--line);border-radius:14px;padding:15px 16px;min-height:56px;text-align:left">
-      <button class="option" id="sure" style="margin-top:14px"><span class="ltr" id="tick"></span><span class="txt">أؤكد أن هذا هو الرقم الذي سأنضم به إلى القروب</span></button>
+      <p class="lead" style="margin-bottom:12px">اكتب الرقم الذي ستنضم به إلى القروب، حتى نعرفك عند طلب الانضمام.</p>
+      <div class="msg" style="background:var(--gold-soft);color:var(--gold);margin:0 0 16px">${I.warn}<span><b>اكتب الرقم مع المفتاح الدولي</b>، ويبدأ بعلامة +<br><span dir="ltr" style="display:inline-block;font-weight:600">+966 50 123 4567</span> السعودية<br><span dir="ltr" style="display:inline-block;font-weight:600">+20 10 1234 5678</span> مصر</span></div>
+      <label for="ph">رقم الواتس اب مع المفتاح الدولي</label>
+      <input id="ph" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" placeholder="+966501234567" value="${esc(state.phone)}" style="width:100%;font:inherit;font-size:18px;color:var(--ink);background:var(--surface);border:1.5px solid var(--line);border-radius:14px;padding:15px 16px;min-height:56px;text-align:left">
       <div id="fb"></div>
+      <button class="option" id="sure" style="margin-top:14px"><span class="ltr" id="tick"></span><span class="txt">أؤكد أن هذا هو الرقم الذي سأنضم به إلى القروب</span></button>
     </div>`,
     `<button class="btn ghost back" id="prev" aria-label="رجوع">${I.prev}</button><button class="btn" id="done" disabled>متابعة إلى القروب ${I.next}</button>`);
   const ph = document.getElementById('ph'), done = document.getElementById('done'), tick = document.getElementById('tick'), sureBtn = document.getElementById('sure');
   const refresh = () => {
-    const ok = validPhone(ph.value);
-    done.disabled = !(ok && sure);
+    const r = normPhone(ph.value);
+    done.disabled = !(r.ok && sure);
     tick.innerHTML = sure ? I.check : '';
     sureBtn.classList.toggle('sel', sure);
-    document.getElementById('fb').innerHTML = ph.value && !ok ? `<div class="msg bad">${I.warn}<span>الرقم قصير، تأكد منه.</span></div>` : '';
+    document.getElementById('fb').innerHTML = r.error ? `<div class="msg bad">${I.warn}<span>${r.error}</span></div>`
+      : r.ok ? `<div class="msg ok">${I.check}<span>سيُسجَّل رقمك: <b dir="ltr" style="display:inline-block">${esc(r.value)}</b></span></div>` : '';
   };
   ph.oninput = refresh;
   sureBtn.onclick = () => { sure = !sure; refresh(); };
   document.getElementById('prev').onclick = () => (d.slots.length ? showSlotQuiz() : showCard(d.cards.length - 1));
-  done.onclick = () => { state.phone = cleanPhone(ph.value); finish(); };
+  done.onclick = () => { const r = normPhone(ph.value); if (!r.ok) return; state.phone = r.value; finish(); };
   refresh();
 }
 
@@ -390,24 +408,41 @@ async function finish() {
   showLinks(data);
 }
 
+function guideFrom(r) {
+  if (r.guide_link) return r.guide_link;
+  const m = String(r.final_note || '').match(/\]\((https?:\/\/[^\s)]+)\)/);   // سكربت قديم: الرابط داخل رسالة الختام
+  return m ? m[1] : '';
+}
 function showLinks(r) {
   const sp = r.slot_label ? slotParts(r.slot_label) : null;
+  const guide = guideFrom(r);
+  const extra = ('guide_link' in r) ? r.final_note : '';   // رسالة الختام تظهر فقط إن كتبتها بنفسك
   render(`
     ${segs(totalSteps(), totalSteps())}
     <div class="card center">
       <div class="done-icon">${I.check}</div>
       <h1>أتممت الخطوات بنجاح</h1>
-      <p class="lead" style="margin-bottom:0">بقي أن تنضم إلى القروب لتصلك التعليمات.</p>
       <div class="facts">
         <div class="fact">${I.book}<div><div class="k">البرنامج</div><div class="v">${esc(r.program_name)}</div></div></div>
-        ${sp ? `<div class="fact">${I.clock}<div><div class="k">فترة التسميع</div><div class="v">${esc(sp.name)}${sp.time ? ' · ' + esc(sp.time) : ''}</div></div></div>` : ''}
+        ${sp ? `<div class="fact">${I.clock}<div><div class="k">فترة التسميع (مبدئية)</div><div class="v">${esc(sp.name)}${sp.time ? ' · ' + esc(sp.time) : ''}</div></div></div>` : ''}
       </div>
     </div>
     ${sp ? `<div class="msg" style="background:var(--gold-soft);color:var(--gold);margin-top:14px">${I.warn}<span>${esc(r.slot_notice || SLOT_NOTICE)}</span></div>` : ''}
-    ${r.final_note ? `<div class="card" style="margin-top:14px">${prose(r.final_note)}</div>` : ''}
-    ${!r.group_link ? `<div class="card" style="margin-top:14px"><div class="msg ok" style="margin:0">${I.chat}<span>سيصلك رابط قروب البرنامج قريبًا.</span></div></div>` : ''}`,
+    ${r.group_link ? `
+    <div class="card hero" style="margin-top:14px">
+      <span class="chip">${I.chat} الخطوة الأخيرة</span>
+      <h2 style="margin:12px 0 8px;font-size:23px;color:#fff">انضم إلى قروب البرنامج</h2>
+      <p class="lead" style="margin:0">اضغط زر <b>الانضمام إلى قروب البرنامج</b> أدناه، ثم اطلب الانضمام${state.phone ? ` بالرقم <b dir="ltr" style="display:inline-block">${esc(state.phone)}</b>` : ''}.</p>
+    </div>` : `<div class="card" style="margin-top:14px"><div class="msg ok" style="margin:0">${I.chat}<span>سيصلك رابط قروب البرنامج قريبًا.</span></div></div>`}
+    ${guide ? `
+    <a class="card guide" href="${esc(guide)}" target="_blank" rel="noopener">
+      <span class="num">${I.doc}</span>
+      <span class="txt"><b>دليل الطالب</b><span class="muted" style="display:block;line-height:1.5">اطّلع على الدليل الكامل للبرنامج</span></span>
+      <span class="go">${I.ext}</span>
+    </a>` : ''}
+    ${extra ? `<div class="card" style="margin-top:14px">${prose(extra)}</div>` : ''}`,
     `${r.slot_group_link ? `<a class="btn ghost" href="${esc(r.slot_group_link)}" target="_blank" rel="noopener">${I.chat} جروب التسميع</a>` : ''}
-     ${r.group_link ? `<a class="btn wa" href="${esc(r.group_link)}" target="_blank" rel="noopener">${I.chat} الانضمام إلى القروب</a>` : ''}
+     ${r.group_link ? `<a class="btn wa" href="${esc(r.group_link)}" target="_blank" rel="noopener">${I.chat} الانضمام إلى قروب البرنامج</a>` : ''}
      ${!r.group_link && multi() ? `<button class="btn ghost" id="home">برامجي</button>` : ''}`);
   const h = document.getElementById('home'); if (h) h.onclick = showPrograms;
 }
