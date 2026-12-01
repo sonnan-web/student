@@ -416,7 +416,9 @@ function guideFrom(r) {
 function showLinks(r) {
   const sp = r.slot_label ? slotParts(r.slot_label) : null;
   const guide = guideFrom(r);
-  const extra = ('guide_link' in r) ? r.final_note : '';   // رسالة الختام تظهر فقط إن كتبتها بنفسك
+  // رسالة الختام تظهر فقط إن كتبتَ فيها نصًا غير الرابط (الرابط وحده يُعرض كبطاقة الدليل)
+  const noLinks = String(r.final_note || '').replace(/\[[^\]]*\]\([^)]*\)/g, '').trim();
+  const extra = ('guide_link' in r && noLinks) ? r.final_note : '';
   render(`
     ${segs(totalSteps(), totalSteps())}
     <div class="card center">
