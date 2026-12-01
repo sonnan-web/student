@@ -88,7 +88,7 @@ function errText(e) {
   if (m.includes('slot_full')) return 'اكتملت هذه الفترة للتو، اختر فترة أخرى.';
   if (m.includes('slot_required')) return 'اختر فترة التسميع أولًا.';
   if (m.includes('Failed to fetch')) return 'تعذّر الاتصال، تحقّق من الإنترنت وحاول مجددًا.';
-  return 'حدث خطأ غير متوقع، حاول مجددًا.';
+  return 'حدث خطأ غير متوقع، حاول مجددًا.' + (m ? ` <small style="opacity:.75">(${esc(String(m).slice(0, 140))})</small>` : '');
 }
 
 function render(body, bar) {

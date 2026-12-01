@@ -36,8 +36,20 @@ function doGet(e) {
     else out = { error: 'bad_action' };
   } catch (err) {
     out = { error: String(err && err.message || err) };
+    logError(p, out.error);
   }
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** يسجّل الخطأ في تبويب «سجل الأخطاء» ليسهل تشخيصه. */
+function logError(p, message) {
+  try {
+    const ss = book();
+    const sh = ss.getSheetByName('سجل الأخطاء') || ss.insertSheet('سجل الأخطاء');
+    if (sh.getLastRow() === 0) sh.appendRow(['الوقت', 'العملية', 'الإيميل', 'الخطأ']);
+    if (/^(not_enrolled|slot_full|slot_required|exam_)/.test(message)) return; // أخطاء متوقعة
+    sh.appendRow([new Date(), p.action || '', p.email || '', message]);
+  } catch (e) { /* لا نكسر الرد بسبب السجل */ }
 }
 
 // ===== قائمة في الجدول =====
@@ -253,7 +265,9 @@ function readManual() {
 function examContext() {
   const dup = {};
   allStudents().forEach(s => { const k = nkey(s.name); if (!k) return; (dup[k] = dup[k] || {})[s.email] = 1; });
-  return { exam: readExam(), manual: readManual(), dup, msg: {
+  let exam;
+  try { exam = readExam(); } catch (e) { logError({ action: 'readExam' }, String(e && e.message || e)); exam = { results: {}, pass: 30, max: 50, on: false, failed: true }; }
+  return { exam, manual: readManual(), dup, msg: {
     fail: setting('رسالة الراسب') || EXAM_MSG.fail, pending: setting('رسالة لم يُختبر') || EXAM_MSG.pending,
     incomplete: setting('رسالة اختبار غير مكتمل') || EXAM_MSG.incomplete, review: setting('رسالة تعذر المطابقة') || EXAM_MSG.review } };
 }
@@ -276,6 +290,7 @@ function gateFor(ctx, email, name) {
   const done = (code, ok) => Object.assign({ ok, code, message: ok ? '' : ctx.msg[code] }, base);
   if (man === 'ناجح') return done('pass', true);
   if (man === 'راسب') return done('fail', false);
+  if (ctx.exam.failed) return done('review', false);
   if (!k) return done('review', false);
   if (Object.keys(ctx.dup[k] || {}).length > 1) return done('review', false);
   if (!r) return done('pending', false);
@@ -458,12 +473,14 @@ function refreshTracking() {
   students.forEach(s => Object.keys(s.extra || {}).forEach(h => { if (extraHeads.indexOf(h) < 0) extraHeads.push(h); }));
   const rows = [];
   const seen = {};
+  const times = {};
   students.forEach(s => {
     const texts = splitPrograms(s.program);
     (texts.length ? texts : ['']).forEach(t => {
       const m = matchProgram(t, programs);
       const prog = m ? norm(m[COL.program]) : t;
       const key = s.email + '|' + prog;
+      times[key] = (times[key] || 0) + 1;
       if (seen[key]) return; seen[key] = true;
       const c = m ? byKey[key] : null;
       let status, prog_ = '', gate = null;
@@ -481,23 +498,24 @@ function refreshTracking() {
       rows.push([s.name, s.email, s.phone, prog, status, prog_, c ? norm(c[COL.slot]) : '',
                  c ? c[COL.firstSeen] || '' : '', c ? c[COL.lastSeen] || '' : '', c ? c[COL.completedAt] || '' : '',
                  s.registered || '',
-                 gate ? EXAM_LABEL[gate.code] : '', gate && gate.score !== null ? gate.score : '', gate ? gate.tester : '', gate ? gate.note : ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || '')));
+                 gate ? EXAM_LABEL[gate.code] : '', gate && gate.score !== null ? gate.score : '', gate ? gate.tester : '', gate ? gate.note : ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || ''), [key]));
     });
   });
   const order = Object.values(STATUS);
+  rows.forEach(r => { const k = r.pop(); r.push(times[k]); });
   rows.sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || order.indexOf(a[4]) - order.indexOf(b[4]));
 
   // متابعة الطلاب
-  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار', 'المختبر', 'ملاحظات المختبر'].concat(extraHeads);
+  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار', 'المختبر', 'ملاحظات المختبر'].concat(extraHeads, ['عدد مرات التسجيل']);
   writeTable(SH.tracking, head, rows, true);
 
   // المسجلون في الفترات: من أكمل، مرتبون حسب البرنامج ثم ترتيب الفترة
   const slotOrder = table(SH.slots).rows.map(x => norm(x[COL.program]) + '|' + norm(x[COL.slot]));
   const inSlots = rows.filter(r => r[4] === STATUS.done)
     .sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || slotOrder.indexOf(a[3] + '|' + a[6]) - slotOrder.indexOf(b[3] + '|' + b[6]))
-    .map(r => [r[3], r[6]].concat(r.slice(0, 3), [r[9], r[10], r[11], r[12]], r.slice(15)));
+    .map(r => [r[3], r[6]].concat(r.slice(0, 3), [r[9], r[10], r[11], r[12]], r.slice(15, 15 + extraHeads.length)));
   writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار'].concat(extraHeads), inSlots, false);
-  buildSummary(programs, rows, choices);
+  buildSummary(programs, rows, choices, { submissions: students.length, unique: Object.keys(times).length, emails: Object.keys(students.reduce((m, x) => (m[x.email] = 1, m), {})).length });
 }
 
 /** يكتب جدولًا كاملًا في تبويب (يُنشئه إن لم يوجد) مع تنسيق وفلتر. */
@@ -521,7 +539,7 @@ function writeTable(name, head, rows, colorStatus) {
   tr.setColumnWidths(1, head.length, 160);
 }
 
-function buildSummary(programs, rows, choices) {
+function buildSummary(programs, rows, choices, counts) {
   // الملخص
   const sm = book().getSheetByName(SH.summary) || book().insertSheet(SH.summary);
   sm.clear();
@@ -549,6 +567,13 @@ function buildSummary(programs, rows, choices) {
   sm.getRange(top - 1, 1).setValue('توزيع الطلاب على فترات التسميع').setFontWeight('bold');
   sm.getRange(top, 1, slotRows.length, 4).setValues(slotRows);
   sm.getRange(top, 1, 1, 4).setFontWeight('bold').setBackground('#e3f0ea');
+  const cr = top + slotRows.length + 3;
+  sm.getRange(cr, 1).setValue('أرقام ملف التسجيل').setFontWeight('bold');
+  sm.getRange(cr + 1, 1, 4, 2).setValues([
+    ['عدد الردود في ملف التسجيل', counts.submissions],
+    ['تسجيلات فريدة (إيميل + برنامج)', counts.unique],
+    ['ردود مكررة (نفس الإيميل والبرنامج)', counts.submissions - counts.unique],
+    ['عدد الإيميلات المختلفة', counts.emails]]);
   sm.getRange(top + slotRows.length + 1, 1).setValue('آخر تحديث: ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm'));
   sm.setColumnWidths(1, 6, 170);
 }
