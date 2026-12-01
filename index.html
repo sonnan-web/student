@@ -58,6 +58,8 @@ const store = {
 // ===== أدوات النص =====
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const ar = n => Number(n).toLocaleString('ar-EG');
+const SLOT_NOTICE = 'هذا تسجيل مبدئي لفترة التسميع. سيُعتمد التوزيع النهائي بعد انتهاء التسجيل، بحسب الفترات الأكثر اختيارًا من الطلاب، وسنبلغك بفترتك النهائية.';
+const notice = () => (state.data && state.data.slot_notice) || SLOT_NOTICE;
 const LET = ['أ', 'ب', 'ج', 'د', 'هـ', 'و'];
 
 // نص بسيط: **غامق** و[نص](رابط) بعد تعقيم المحتوى
@@ -280,6 +282,7 @@ function showSlots(msg) {
     <div class="card">
       <div class="card-head"><span class="num">${I.clock}</span><h2>اختر فترة التسميع</h2></div>
       <p class="lead">اختر الوقت الذي تستطيع الالتزام به يوميًا من الأحد إلى الخميس. الأوقات بتوقيت مكة المكرمة.</p>
+      <div class="msg" style="background:var(--gold-soft);color:var(--gold);margin:0 0 14px">${I.warn}<span>${esc(notice())}</span></div>
       <div id="slots">${d.slots.map(s => {
         const p = slotParts(s.label), off = s.full && state.slotId !== s.id;
         return `<button class="option ${state.slotId === s.id ? 'sel' : ''} ${off ? 'faded' : ''}" data-id="${esc(s.id)}" ${off ? 'disabled' : ''}>
@@ -316,7 +319,7 @@ function showSlotQuiz() {
         <div id="opts">${opts.map((o, k) => { const p = slotParts(o.label); return `<button class="option" data-id="${esc(o.id)}"><span class="ltr">${LET[k]}</span><span class="txt"><b>${esc(p.name)}</b>${p.time ? ` <span class="muted">${esc(p.time)}</span>` : ''}</span></button>`; }).join('')}</div>
         <div id="fb"></div>
       </div>
-      <p class="muted" style="margin:14px 0 0">ستحضر التسميع في هذه الفترة يوميًا من الأحد إلى الخميس، فتأكد أنها تناسبك.</p>
+      <p class="muted" style="margin:14px 0 0">${esc(notice())}</p>
     </div>`,
     `<button class="btn ghost back" id="prev" aria-label="تغيير الفترة">${I.prev}</button><button class="btn" id="done" disabled>تأكيد والانضمام ${I.next}</button>`);
   document.getElementById('prev').onclick = () => showSlots();
@@ -366,6 +369,7 @@ function showLinks(r) {
         ${sp ? `<div class="fact">${I.clock}<div><div class="k">فترة التسميع</div><div class="v">${esc(sp.name)}${sp.time ? ' · ' + esc(sp.time) : ''}</div></div></div>` : ''}
       </div>
     </div>
+    ${sp ? `<div class="msg" style="background:var(--gold-soft);color:var(--gold);margin-top:14px">${I.warn}<span>${esc(r.slot_notice || SLOT_NOTICE)}</span></div>` : ''}
     ${r.final_note ? `<div class="card" style="margin-top:14px">${prose(r.final_note)}</div>` : ''}
     ${!r.group_link ? `<div class="card" style="margin-top:14px"><div class="msg ok" style="margin:0">${I.chat}<span>سيصلك رابط قروب البرنامج قريبًا.</span></div></div>` : ''}`,
     `${r.slot_group_link ? `<a class="btn ghost" href="${esc(r.slot_group_link)}" target="_blank" rel="noopener">${I.chat} جروب التسميع</a>` : ''}

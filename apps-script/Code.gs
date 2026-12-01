@@ -389,6 +389,7 @@ function program(email, prog) {
     program: { id: prog, name: prog, intro: norm(p[COL.intro]) },
     student_name: en.name,
     exam_percent: gate && gate.percent !== null ? gate.percent : null,
+    slot_notice: setting('تنبيه الفترات'),
     completed: !!c[COL.completedAt],
     chosen_slot: chosen && slots.some(s => s.id === chosen) ? { id: chosen, label: chosen } : null,
     cards, slots
@@ -440,7 +441,8 @@ function complete(email, prog, slotId) {
     SpreadsheetApp.flush();
     return {
       program_name: prog, group_link: norm(p[COL.groupLink]), final_note: norm(p[COL.finalNote]),
-      slot_label: slot ? slot.label : null, slot_group_link: slot ? slot.link || null : null
+      slot_label: slot ? slot.label : null, slot_group_link: slot ? slot.link || null : null,
+      slot_notice: setting('تنبيه الفترات')
     };
   });
 }
