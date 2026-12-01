@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14594a">
 <title>الانضمام إلى البرنامج</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://script.google.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -129,6 +133,7 @@ function showLogin(msg) {
     if (error) return showLogin(errText(error));
     if (!data || !data.length) return showLogin('لم نجد هذا البريد في قائمة المسجّلين. تأكّد من كتابته كما سجّلت به، أو تواصل مع إدارة البرنامج.');
     state.email = email; state.programs = data; store.set('pj_email', email);
+    markSeen(data);
     showLogout(true);
     if (data.length === 1) openProgram(data[0].program_id); else showPrograms();
   };
@@ -187,8 +192,12 @@ function showGate(item) {
 async function openProgram(id) {
   const item = state.programs.find(p => p.program_id === id);
   if (item && item.gate) return showGate(item);
-  render(`<div class="card center muted" style="margin-top:20px">جارٍ التحميل…</div>`);
-  const { data, error } = await api('program', { email: state.email, program: id });
+  let data, error;
+  if (item && item.program_data) { data = item.program_data; delete item.program_data; }   // جاء مع نتيجة البحث
+  else {
+    render(`<div class="card center muted" style="margin-top:20px">جارٍ التحميل…</div>`);
+    ({ data, error } = await api('program', { email: state.email, program: id }));
+  }
   if (error) return render(`<div class="card"><div class="msg bad">${I.warn}<span>${errText(error)}</span></div></div>`, `<button class="btn ghost" id="b">رجوع</button>`) || (document.getElementById('b').onclick = () => (multi() ? showPrograms() : showLogin()));
   state.data = data; state.step = 0; state.answered = {}; state.slotId = data.chosen_slot?.id || null;
   if (data.completed) return showAlreadyDone();
@@ -221,11 +230,20 @@ function showIntro() {
 // ===== 4) البطاقات =====
 const totalSteps = () => state.data.cards.length + (state.data.slots.length ? 1 : 0);
 
-// يسجّل في الجدول أين وصل الطالب (دون انتظار الرد)
+// يسجّل في الجدول أين وصل الطالب دون إبطاء الصفحة: نداء واحد في كل مرة، ويُرسَل آخر تقدّم فقط
+let trackBusy = false, trackLatest = null;
 function track(step) {
   const d = state.data;
-  api('progress', { email: state.email, program: d.program.id, step, total: d.cards.length });
+  trackLatest = { email: state.email, program: d.program.id, step, total: d.cards.length };
+  if (!trackBusy) flushTrack();
 }
+async function flushTrack() {
+  trackBusy = true;
+  while (trackLatest) { const t = trackLatest; trackLatest = null; await api('progress', t); }
+  trackBusy = false;
+}
+// تسجيل «دخل» في الخلفية بعد البحث
+function markSeen(list) { list.filter(p => !p.gate).forEach(p => api('seen', { email: state.email, program: p.program_id })); }
 
 function showCard(i) {
   state.step = i;
@@ -473,7 +491,7 @@ function showAlreadyDone() {
   if (!saved) return showLogin();
   const { data, error } = await api('lookup', { email: saved });
   if (error || !data || !data.length) return showLogin();
-  state.email = saved; state.programs = data; showLogout(true);
+  state.email = saved; state.programs = data; markSeen(data); showLogout(true);
   data.length === 1 ? openProgram(data[0].program_id) : showPrograms();
 })();
 </script>

@@ -22,15 +22,22 @@ const COL = {
   slot: 'الفترة', capacity: 'السعة', slotLink: 'رابط جروب التسميع', slotActive: 'مفعّلة',
   needExam: 'يشترط اختبار القرآن', firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', groupPhone: 'رقم القروب', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
 };
+/** ذاكرة قراءة لكل طلب: كل تبويب يُقرأ مرة واحدة فقط ضمن الطلب الواحد. */
+let MEMO = {};
+/** مدة بقاء البيانات في الذاكرة المؤقتة (ثوانٍ). يُجدَّد كل 5 دقائق بـ warmCache. */
+const TTL = 600;
+const STATIC_TABLES = ['البرامج', 'البطاقات', 'الفترات', 'اعتماد يدوي للاختبار'];
 const CHOICE_HEADERS = [COL.email, COL.program, COL.slot, COL.firstSeen, COL.completedAt, COL.lastSeen, COL.lastCard, COL.totalCards, COL.groupPhone];
 
 // ===== نقطة الدخول للصفحة =====
 function doGet(e) {
   const p = (e && e.parameter) || {};
   let out;
+  MEMO = {};
   try {
     if (p.action === 'lookup') out = { data: lookup(p.email) };
     else if (p.action === 'program') out = { data: program(p.email, p.program) };
+    else if (p.action === 'seen') out = { data: seen(p.email, p.program) };
     else if (p.action === 'progress') out = { data: progress(p.email, p.program, p.step, p.total) };
     else if (p.action === 'complete') out = { data: complete(p.email, p.program, p.slot, p.phone) };
     else out = { error: 'bad_action' };
@@ -56,14 +63,30 @@ function logError(p, message) {
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('المتابعة')
     .addItem('تحديث متابعة الطلاب والملخص الآن', 'refreshTracking')
-    .addItem('تفعيل التحديث التلقائي كل 10 دقائق', 'installAutoRefresh')
+    .addItem('تفعيل التحديث التلقائي', 'installAutoRefresh')
+    .addItem('تفريغ الذاكرة المؤقتة وتحديثها الآن', 'clearCaches')
     .addToUi();
 }
 function installAutoRefresh() {
-  ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'refreshTracking').forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.getProjectTriggers().filter(t => ['refreshTracking', 'warmCache'].indexOf(t.getHandlerFunction()) >= 0).forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('refreshTracking').timeBased().everyMinutes(10).create();
+  ScriptApp.newTrigger('warmCache').timeBased().everyMinutes(5).create();
   refreshTracking();
-  SpreadsheetApp.getActive().toast('تم: ستُحدَّث المتابعة والملخص تلقائيًا كل 10 دقائق.');
+  SpreadsheetApp.getActive().toast('تم: تُحدَّث المتابعة كل 10 دقائق، وتُجهَّز بيانات الصفحة كل 5 دقائق لتبقى سريعة.');
+}
+/** يجهّز بيانات الصفحة (الطلاب، الاختبار، الإعدادات، البرامج والبطاقات والفترات) في الذاكرة المؤقتة، فلا يقرؤها الطالب من الجدول. */
+function warmCache() {
+  const cache = CacheService.getScriptCache();
+  cache.removeAll(['students', 'exam', 'settings'].concat(STATIC_TABLES.map(n => 't:' + n)));
+  MEMO = {};
+  allSettings();
+  STATIC_TABLES.forEach(n => { try { table(n); } catch (e) { /* تبويب غير موجود */ } });
+  allStudents();
+  if (setting('رابط ملف اختبار القرآن')) readExam();
+}
+function clearCaches() {
+  warmCache();
+  SpreadsheetApp.getActive().toast('تم تفريغ الذاكرة المؤقتة وتحديثها. تظهر تعديلاتك للطلاب الآن.');
 }
 
 // ===== أدوات =====
@@ -79,14 +102,25 @@ function sheet(name) {
   return s;
 }
 function table(name) {
-  const s = sheet(name);
-  const values = s.getDataRange().getValues();
-  const head = (values.shift() || []).map(norm);
-  return {
-    sheet: s, head,
-    col: h => head.indexOf(h) + 1,
-    rows: values.map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, k) => { if (h) o[h] = r[k]; }); return o; })
-  };
+  if (MEMO['t:' + name]) return MEMO['t:' + name];
+  const isStatic = STATIC_TABLES.indexOf(name) >= 0;
+  const cache = CacheService.getScriptCache();
+  let out = null;
+  const make = (sh, head, rows) => ({ sheet: sh, head, col: h => head.indexOf(h) + 1, rows });
+  if (isStatic) {
+    const hit = cache.get('t:' + name);
+    if (hit) { const d = JSON.parse(hit); out = make(null, d.head, d.rows); }
+  }
+  if (!out) {
+    const sh = sheet(name);
+    const values = sh.getDataRange().getValues();
+    const head = (values.shift() || []).map(norm);
+    const rows = values.map((r, i) => { const o = { _row: i + 2 }; head.forEach((h, k) => { if (h) o[h] = r[k]; }); return o; });
+    out = make(sh, head, rows);
+    if (isStatic) { try { cache.put('t:' + name, JSON.stringify({ head, rows }), TTL); } catch (e) { /* أكبر من حد التخزين */ } }
+  }
+  MEMO['t:' + name] = out;
+  return out;
 }
 /** تبويب الاختيارات مع التأكد من وجود كل أعمدته. */
 function choicesTable() {
@@ -96,12 +130,18 @@ function choicesTable() {
   if (missing.length) s.getRange(1, head.filter(String).length + 1, 1, missing.length).setValues([missing]);
   return table(SH.choices);
 }
-function setting(key) {
-  const s = book().getSheetByName(SH.settings);
-  if (!s) return '';
-  const row = s.getDataRange().getValues().find(r => norm(r[0]) === key);
-  return row ? norm(row[1]) : '';
+function allSettings() {
+  if (MEMO.settings) return MEMO.settings;
+  const cache = CacheService.getScriptCache();
+  const hit = cache.get('settings');
+  if (hit) return (MEMO.settings = JSON.parse(hit));
+  const m = {};
+  const sh = book().getSheetByName(SH.settings);
+  if (sh) sh.getDataRange().getValues().forEach(r => { const k = norm(r[0]); if (k && !(k in m)) m[k] = norm(r[1]); });
+  try { cache.put('settings', JSON.stringify(m), TTL); } catch (e) { /* ignore */ }
+  return (MEMO.settings = m);
 }
+function setting(key) { return allSettings()[key] || ''; }
 
 /** يوحّد كتابة اسم البرنامج للمطابقة: يزيل التشكيل والترقيم و«عن بعد» ويوحّد الهمزات. */
 function canon(s) {
@@ -168,13 +208,13 @@ function readExtra(full) {
     registered: '', extra: full ? {} : undefined
   })).filter(s => s.email);
 }
-/** كل الطلاب (من النموذج + الإضافيين)، مع تخزين مؤقت لدقيقتين لتسريع الصفحة. */
+/** كل الطلاب (من النموذج + الإضافيين)، من الذاكرة المؤقتة (تُجدَّد كل 5 دقائق). */
 function allStudents() {
   const cache = CacheService.getScriptCache();
   const hit = cache.get('students');
   if (hit) return JSON.parse(hit);
   const list = readSource().concat(readExtra());
-  try { cache.put('students', JSON.stringify(list), 120); } catch (e) { /* أكبر من حد التخزين */ }
+  try { cache.put('students', JSON.stringify(list), TTL); } catch (e) { /* أكبر من حد التخزين */ }
   return list;
 }
 
@@ -252,7 +292,7 @@ function readExam() {
     });
   }
   const out = { results, pass, max, on: true };
-  try { cache.put('exam', JSON.stringify(out), 120); } catch (e) { /* أكبر من حد التخزين */ }
+  try { cache.put('exam', JSON.stringify(out), TTL); } catch (e) { /* أكبر من حد التخزين */ }
   return out;
 }
 function readManual() {
@@ -327,21 +367,34 @@ function lookup(email) {
   const en = enrollment(email);
   if (!en.programs.length) return [];
   const ctx = en.programs.some(needsExam) ? examContext() : null;
+  const t = choicesTable();   // قراءة فقط: لا كتابة هنا حتى يكون الدخول سريعًا (التسجيل يتم بنداء «seen» لاحقًا)
+  return en.programs.map(p => {
+    const prog = norm(p[COL.program]);
+    const item = { program_id: prog, program_name: prog, student_name: en.name, completed: false, gate: null };
+    let g = null;
+    if (needsExam(p)) {
+      g = gateFor(ctx, en.email, en.name);
+      if (!g.ok) { item.gate = Object.assign({ code: g.code, message: g.message, percent: g.percent, required: g.required }, contactFor(g.code, en.name, prog)); return item; }
+      if (g.percent !== null) item.exam_percent = g.percent;
+    }
+    const c = findChoice(t, en.email, prog);
+    item.completed = !!(c && c[COL.completedAt]);
+    if (en.programs.length === 1) item.program_data = buildProgram(en, p, g, t);   // نداء واحد بدل اثنين
+    return item;
+  });
+}
+/** يسجّل أن الطالب دخل برنامجه (كتابة في الجدول، تُنفَّذ في الخلفية من الصفحة). */
+function seen(email, prog) {
+  const en = enrollment(email);
+  prog = norm(prog);
+  const p = en.programs.find(x => norm(x[COL.program]) === prog);
+  if (!p) throw new Error('not_enrolled');
+  requireExam(en, p);
   return withLock(() => {
     const t = choicesTable();
-    return en.programs.map(p => {
-      const prog = norm(p[COL.program]);
-      const item = { program_id: prog, program_name: prog, student_name: en.name, completed: false, gate: null };
-      if (needsExam(p)) {
-        const g = gateFor(ctx, en.email, en.name);
-        if (!g.ok) { item.gate = Object.assign({ code: g.code, message: g.message, percent: g.percent, required: g.required }, contactFor(g.code, en.name, prog)); return item; }
-        if (g.percent !== null) item.exam_percent = g.percent;
-      }
-      const c = ensureChoice(t, en.email, prog);
-      t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
-      item.completed = !!c[COL.completedAt];
-      return item;
-    });
+    const c = ensureChoice(t, en.email, prog);
+    t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(new Date());
+    return true;
   });
 }
 /** يرفض أي عملية على برنامج يشترط اختبارًا لم يجتزه الطالب (حماية من جهة الخادم). */
@@ -372,7 +425,10 @@ function program(email, prog) {
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
   if (!p) throw new Error('not_enrolled');
   const gate = requireExam(en, p);
-  const choices = choicesTable();
+  return buildProgram(en, p, gate, choicesTable());
+}
+function buildProgram(en, p, gate, choices) {
+  const prog = norm(p[COL.program]);
   const c = findChoice(choices, en.email, prog) || {};
   const cards = table(SH.cards).rows
     .filter(r => norm(r[COL.program]) === prog && norm(r[COL.title]))
@@ -468,7 +524,7 @@ const STATUS_COLOR = {
 };
 
 function refreshTracking() {
-  CacheService.getScriptCache().remove('students');
+  warmCache();   // بيانات طازجة تمامًا للمتابعة (وتجهّز ذاكرة الصفحة)
   const programs = activePrograms();
   const choices = choicesTable().rows;
   const byKey = {};
