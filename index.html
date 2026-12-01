@@ -248,7 +248,7 @@ function showCard(i) {
     </div>`,
     `${i > 0 ? `<button class="btn ghost back" id="prev" aria-label="السابق">${I.prev}</button>` : ''}<button class="btn" id="next" ${solved ? '' : 'disabled'}>${last ? (d.slots.length ? 'اختيار فترة التسميع' : 'إنهاء') : 'التالي'} ${I.next}</button>`);
   if (i > 0) document.getElementById('prev').onclick = () => showCard(i - 1);
-  document.getElementById('next').onclick = () => i < d.cards.length - 1 ? showCard(i + 1) : (d.slots.length ? showSlots() : finish());
+  document.getElementById('next').onclick = () => i < d.cards.length - 1 ? showCard(i + 1) : (d.slots.length ? showSlots() : showPhone());
   if (hasQ && !solved) {
     document.querySelectorAll('#opts .option').forEach(b => b.onclick = () => {
       const k = +b.dataset.k, fb = document.getElementById('fb');
@@ -323,7 +323,7 @@ function showSlotQuiz() {
     </div>`,
     `<button class="btn ghost back" id="prev" aria-label="تغيير الفترة">${I.prev}</button><button class="btn" id="done" disabled>تأكيد والانضمام ${I.next}</button>`);
   document.getElementById('prev').onclick = () => showSlots();
-  document.getElementById('done').onclick = finish;
+  document.getElementById('done').onclick = showPhone;
   document.querySelectorAll('#opts .option').forEach(b => b.onclick = () => {
     const fb = document.getElementById('fb');
     if (b.dataset.id === chosen.id) {
@@ -339,11 +339,45 @@ function showSlotQuiz() {
   });
 }
 
+// ===== رقم الواتس اب قبل القروب =====
+const cleanPhone = v => String(v || '').replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[^\d+]/g, '');
+const validPhone = v => cleanPhone(v).replace(/\D/g, '').length >= 8;
+function showPhone() {
+  const d = state.data;
+  if (state.phone === undefined) state.phone = cleanPhone(d.phone);
+  let sure = false;
+  render(`
+    ${segs(totalSteps(), totalSteps())}
+    <div class="step-row"><span>${esc(d.program.name)}</span><span>خطوة أخيرة</span></div>
+    <div class="card">
+      <div class="card-head"><span class="num">${I.chat}</span><h2>رقم الواتس اب</h2></div>
+      <p class="lead">اكتب الرقم الذي ستنضم به إلى القروب، حتى نعرفك عند طلب الانضمام. اكتبه مع رمز الدولة.</p>
+      <label for="ph">رقم الواتس اب</label>
+      <input id="ph" type="tel" inputmode="tel" autocomplete="tel" dir="ltr" placeholder="+9665XXXXXXXX" value="${esc(state.phone)}" style="width:100%;font:inherit;font-size:18px;color:var(--ink);background:var(--surface);border:1.5px solid var(--line);border-radius:14px;padding:15px 16px;min-height:56px;text-align:left">
+      <button class="option" id="sure" style="margin-top:14px"><span class="ltr" id="tick"></span><span class="txt">أؤكد أن هذا هو الرقم الذي سأنضم به إلى القروب</span></button>
+      <div id="fb"></div>
+    </div>`,
+    `<button class="btn ghost back" id="prev" aria-label="رجوع">${I.prev}</button><button class="btn" id="done" disabled>متابعة إلى القروب ${I.next}</button>`);
+  const ph = document.getElementById('ph'), done = document.getElementById('done'), tick = document.getElementById('tick'), sureBtn = document.getElementById('sure');
+  const refresh = () => {
+    const ok = validPhone(ph.value);
+    done.disabled = !(ok && sure);
+    tick.innerHTML = sure ? I.check : '';
+    sureBtn.classList.toggle('sel', sure);
+    document.getElementById('fb').innerHTML = ph.value && !ok ? `<div class="msg bad">${I.warn}<span>الرقم قصير، تأكد منه.</span></div>` : '';
+  };
+  ph.oninput = refresh;
+  sureBtn.onclick = () => { sure = !sure; refresh(); };
+  document.getElementById('prev').onclick = () => (d.slots.length ? showSlotQuiz() : showCard(d.cards.length - 1));
+  done.onclick = () => { state.phone = cleanPhone(ph.value); finish(); };
+  refresh();
+}
+
 // ===== 6) النهاية: الروابط =====
 async function finish() {
   const btn = document.getElementById('done') || document.getElementById('next') || document.getElementById('links');
   if (btn) { btn.disabled = true; btn.textContent = 'جارٍ الحفظ…'; }
-  const { data, error } = await api('complete', { email: state.email, program: state.data.program.id, slot: state.slotId || '' });
+  const { data, error } = await api('complete', { email: state.email, program: state.data.program.id, slot: state.slotId || '', phone: state.phone || '' });
   if (error) {
     if ((error.message || '').includes('slot_full')) {
       const r = await api('program', { email: state.email, program: state.data.program.id });

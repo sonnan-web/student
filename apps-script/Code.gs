@@ -20,9 +20,9 @@ const COL = {
   groupLink: 'رابط جروب البرنامج', intro: 'رسالة الترحيب', finalNote: 'رسالة الختام', active: 'مفعّل',
   order: 'الترتيب', title: 'العنوان', body: 'الشرح', question: 'السؤال', correct: 'رقم الإجابة الصحيحة',
   slot: 'الفترة', capacity: 'السعة', slotLink: 'رابط جروب التسميع', slotActive: 'مفعّلة',
-  needExam: 'يشترط اختبار القرآن', firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
+  needExam: 'يشترط اختبار القرآن', firstSeen: 'أول دخول', completedAt: 'تاريخ الإكمال', lastSeen: 'آخر نشاط', groupPhone: 'رقم القروب', lastCard: 'آخر بطاقة', totalCards: 'عدد البطاقات'
 };
-const CHOICE_HEADERS = [COL.email, COL.program, COL.slot, COL.firstSeen, COL.completedAt, COL.lastSeen, COL.lastCard, COL.totalCards];
+const CHOICE_HEADERS = [COL.email, COL.program, COL.slot, COL.firstSeen, COL.completedAt, COL.lastSeen, COL.lastCard, COL.totalCards, COL.groupPhone];
 
 // ===== نقطة الدخول للصفحة =====
 function doGet(e) {
@@ -32,7 +32,7 @@ function doGet(e) {
     if (p.action === 'lookup') out = { data: lookup(p.email) };
     else if (p.action === 'program') out = { data: program(p.email, p.program) };
     else if (p.action === 'progress') out = { data: progress(p.email, p.program, p.step, p.total) };
-    else if (p.action === 'complete') out = { data: complete(p.email, p.program, p.slot) };
+    else if (p.action === 'complete') out = { data: complete(p.email, p.program, p.slot, p.phone) };
     else out = { error: 'bad_action' };
   } catch (err) {
     out = { error: String(err && err.message || err) };
@@ -182,17 +182,18 @@ function enrollment(email) {
   const e = normEmail(email);
   if (!e) return { name: '', programs: [] };
   const programs = activePrograms();
-  let name = '';
+  let name = '', phone = '';
   const found = [];
   allStudents().forEach(s => {
     if (s.email !== e) return;
     if (!name && s.name) name = s.name;
+    if (!phone && s.phone) phone = s.phone;
     splitPrograms(s.program).forEach(t => {
       const m = matchProgram(t, programs);
       if (m && found.indexOf(m) < 0) found.push(m);
     });
   });
-  return { email: e, name, programs: found };
+  return { email: e, name, phone, programs: found };
 }
 
 // ===== اختبار القرآن (شرط القبول) =====
@@ -288,8 +289,8 @@ function gateFor(ctx, email, name) {
   base.percent = base.score !== null && base.score !== undefined ? pct(base.score) : null;
   base.required = pct(ctx.exam.pass);
   const done = (code, ok) => Object.assign({ ok, code, message: ok ? '' : ctx.msg[code] }, base);
-  if (man === 'ناجح') return done('pass', true);
-  if (man === 'راسب') return done('fail', false);
+  if (/^(ناجح|نجح|pass)/i.test(man || '')) return done('pass', true);
+  if (/^(راسب|رسب|fail)/i.test(man || '')) return done('fail', false);
   if (ctx.exam.failed) return done('review', false);
   if (!k) return done('review', false);
   if (Object.keys(ctx.dup[k] || {}).length > 1) return done('review', false);
@@ -390,6 +391,7 @@ function program(email, prog) {
     student_name: en.name,
     exam_percent: gate && gate.percent !== null ? gate.percent : null,
     slot_notice: setting('تنبيه الفترات'),
+    phone: en.phone || '',
     completed: !!c[COL.completedAt],
     chosen_slot: chosen && slots.some(s => s.id === chosen) ? { id: chosen, label: chosen } : null,
     cards, slots
@@ -416,7 +418,7 @@ function progress(email, prog, step, total) {
 }
 
 // ===== 4) الإكمال وإرجاع الروابط =====
-function complete(email, prog, slotId) {
+function complete(email, prog, slotId, phone) {
   const en = enrollment(email);
   prog = norm(prog); slotId = norm(slotId);
   const p = en.programs.find(x => norm(x[COL.program]) === prog);
@@ -438,6 +440,12 @@ function complete(email, prog, slotId) {
     t.sheet.getRange(c._row, t.col(COL.slot)).setValue(slot ? slot.label : '');
     t.sheet.getRange(c._row, t.col(COL.lastSeen)).setValue(now);
     if (!c[COL.completedAt]) t.sheet.getRange(c._row, t.col(COL.completedAt)).setValue(now);
+    const ph = norm(phone).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[^\d+]/g, '');
+    if (ph.replace(/\D/g, '').length >= 8) {
+      const cell = t.sheet.getRange(c._row, t.col(COL.groupPhone));
+      cell.setNumberFormat('@');   // نص: حتى لا يُفسَّر «+966…» كمعادلة
+      cell.setValue(ph);
+    }
     SpreadsheetApp.flush();
     return {
       program_name: prog, group_link: norm(p[COL.groupLink]), final_note: norm(p[COL.finalNote]),
@@ -500,7 +508,7 @@ function refreshTracking() {
       rows.push([s.name, s.email, s.phone, prog, status, prog_, c ? norm(c[COL.slot]) : '',
                  c ? c[COL.firstSeen] || '' : '', c ? c[COL.lastSeen] || '' : '', c ? c[COL.completedAt] || '' : '',
                  s.registered || '',
-                 gate ? EXAM_LABEL[gate.code] : '', gate && gate.score !== null ? gate.score : '', gate ? gate.tester : '', gate ? gate.note : ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || ''), [key]));
+                 gate ? EXAM_LABEL[gate.code] : '', gate && gate.score !== null ? gate.score : '', gate ? gate.tester : '', gate ? gate.note : '', c ? norm(c[COL.groupPhone]) : ''].concat(extraHeads.map(h => (s.extra && s.extra[h]) || ''), [key]));
     });
   });
   const order = Object.values(STATUS);
@@ -508,32 +516,33 @@ function refreshTracking() {
   rows.sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || order.indexOf(a[4]) - order.indexOf(b[4]));
 
   // متابعة الطلاب
-  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار', 'المختبر', 'ملاحظات المختبر'].concat(extraHeads, ['عدد مرات التسجيل']);
-  writeTable(SH.tracking, head, rows, true);
+  const head = ['الاسم', 'البريد الإلكتروني', 'الجوال', 'البرنامج', 'الحالة', 'التقدم في البطاقات', 'الفترة', 'أول دخول', 'آخر نشاط', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار', 'المختبر', 'ملاحظات المختبر', 'رقم القروب'].concat(extraHeads, ['عدد مرات التسجيل']);
+  writeTable(SH.tracking, head, rows, true, [3, 16]);
 
   // المسجلون في الفترات: من أكمل، مرتبون حسب البرنامج ثم ترتيب الفترة
   const slotOrder = table(SH.slots).rows.map(x => norm(x[COL.program]) + '|' + norm(x[COL.slot]));
   const inSlots = rows.filter(r => r[4] === STATUS.done)
     .sort((a, b) => String(a[3]).localeCompare(String(b[3]), 'ar') || slotOrder.indexOf(a[3] + '|' + a[6]) - slotOrder.indexOf(b[3] + '|' + b[6]))
-    .map(r => [r[3], r[6]].concat(r.slice(0, 3), [r[9], r[10], r[11], r[12]], r.slice(15, 15 + extraHeads.length)));
-  writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار'].concat(extraHeads), inSlots, false);
+    .map(r => [r[3], r[6], r[0], r[1], r[2], r[15], r[9], r[10], r[11], r[12]].concat(r.slice(16, 16 + extraHeads.length)));
+  writeTable(SH.bySlot, ['البرنامج', 'الفترة', 'الاسم', 'البريد الإلكتروني', 'الجوال المسجّل', 'رقم القروب', 'تاريخ الإكمال', 'تاريخ التسجيل في النموذج', 'اختبار القرآن', 'درجة الاختبار'].concat(extraHeads), inSlots, false, [5, 6]);
   buildSummary(programs, rows, choices, { submissions: students.length, unique: Object.keys(times).length, emails: Object.keys(students.reduce((m, x) => (m[x.email] = 1, m), {})).length });
 }
 
 /** يكتب جدولًا كاملًا في تبويب (يُنشئه إن لم يوجد) مع تنسيق وفلتر. */
-function writeTable(name, head, rows, colorStatus) {
+function writeTable(name, head, rows, colorStatus, textCols) {
   const tr = book().getSheetByName(name) || book().insertSheet(name);
   const oldFilter = tr.getFilter(); if (oldFilter) oldFilter.remove();
   tr.clear();
   tr.setRightToLeft(true);
   tr.getRange(1, 1, 1, head.length).setValues([head]).setFontWeight('bold').setBackground('#e3f0ea');
   if (rows.length) {
+    (textCols || []).forEach(c => tr.getRange(2, c, rows.length, 1).setNumberFormat('@'));
     tr.getRange(2, 1, rows.length, head.length).setValues(rows);
     if (colorStatus) {
       tr.getRange(2, 5, rows.length, 1).setBackgrounds(rows.map(r => [STATUS_COLOR[r[4]] || '#ffffff']));
       tr.getRange(2, 8, rows.length, 4).setNumberFormat('yyyy-mm-dd hh:mm');
     } else {
-      tr.getRange(2, 6, rows.length, 2).setNumberFormat('yyyy-mm-dd hh:mm');
+      tr.getRange(2, 7, rows.length, 2).setNumberFormat('yyyy-mm-dd hh:mm');
     }
   }
   tr.setFrozenRows(1);
